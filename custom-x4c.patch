@@ -2017,7 +2017,7 @@ diff --git a/tests/screens.cpp b/tests/screens.cpp
 new file mode 100644
 --- /dev/null
 +++ b/tests/screens.cpp
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,252 @@
 +#include "../lib/hal/TaylorPageCache.h"
 +#include <map>
 +#include <memory>
@@ -2186,6 +2186,16 @@ new file mode 100644
 +    pagecache::erase(cache);assert(in.size()==23001);
 +  }
 +  assert(pagecache::used==0);
++  {
++    for(int n=0;n<132;++n){
++      const string path=std::to_string(n);
++      pagecache::Stream f{pagecache::lookup(path.c_str(),true),0,true};
++      assert(f.write(uint8_t(5))==1&&f.fileSize()==1);
++    }
++    assert(!pagecache::lookup("0")&&pagecache::lookup("131"));
++    pagecache::reset("");
++    assert(!pagecache::used);
++  }
 +  GfxRenderer g;MappedInputManager m;
 +  auto key=[&](Activity& a,B k,bool held=false){m.key=k;m.held=held;a.loop();m.key=B::None;m.held=false;a.render(RenderLock{});};
 +  auto check=[&](const string& s){if(g.words.find(s)==string::npos){std::cerr<<"Missing "<<s<<" in "<<g.words;std::abort();}};
@@ -2199,6 +2209,11 @@ new file mode 100644
 +  HomeActivity h(g,m);h.onEnter();h.render(RenderLock{});
 +  check("RESUME");check("43%");check("ALL-TIME");assert(g.pixels==224*284);
 +  key(h,B::Confirm,true);check("QUICK COMMANDS");key(h,B::Back);
++  key(h,B::Confirm,true);key(h,B::Confirm);assert(display.isInverted());
++  key(h,B::Confirm,true);key(h,B::Confirm);assert(!display.isInverted());
++  key(h,B::Confirm,true);key(h,B::Left);key(h,B::Confirm);assert(goal()==45);
++  key(h,B::Confirm,true);key(h,B::Down);key(h,B::Confirm);
++  assert(stats().lastKnownEpochDay==effectiveDay()+1);
 +  for(auto dest:{"Browse","Library","Transfer","Settings","InkCards","Games"}){
 +    key(h,B::Right);key(h,B::Confirm);assert(activityManager.next==dest);
 +  }
@@ -2237,6 +2252,17 @@ new file mode 100644
 +    Sudoku puzzle;assert(puzzle.preset(boards[id%3],answers[id%3],id/3));
 +    for(int n=0;n<81;++n)if(!puzzle.clues[n])assert(puzzle.hint(n));
 +    assert(puzzle.finished());
++  }
++  {
++    GamesActivity notes(g,m,12);notes.onEnter();key(notes,B::Confirm);check("Sample");
++    key(notes,B::Down);check("Today");check("Sample");key(notes,B::Down);check("Due");check("No entries");
++    GamesActivity tasks(g,m,13);tasks.onEnter();key(tasks,B::Confirm);check("[ ] Sample");
++    key(tasks,B::Confirm,true);check("[x] Sample");
++    GamesActivity timed(g,m,6);timed.onEnter();nowMs=UINT32_MAX-400;key(timed,B::Confirm);
++    nowMs+=1001;key(timed,B::None);check("24:59");
++    GamesActivity slots(g,m,10);slots.onEnter();key(slots,B::Right);key(slots,B::Confirm);
++    uint8_t chosen=0;assert(get("sleep.bin",chosen)&&chosen==2);
++    key(slots,B::Confirm,true);assert(g.pixels==384000);
 +  }
 +  for(int i=0;i<17;++i){
 +    GamesActivity a(g,m,i);a.onEnter();a.render(RenderLock{});assert(g.taylorMarked&&!g.words.empty());
@@ -2415,7 +2441,7 @@ diff --git a/tools/release.py b/tools/release.py
 new file mode 100644
 --- /dev/null
 +++ b/tools/release.py
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,53 @@
 +"""Check the candidate diff against a clean checkout. Never publishes binaries."""
 +import argparse, hashlib, json, re, subprocess
 +from pathlib import Path
@@ -2441,8 +2467,9 @@ new file mode 100644
 +    demand(subprocess.check_output(git+['rev-parse','HEAD']).decode().strip()==PIN,'wrong base')
 +    subprocess.run(git+['apply']+(['--cached'] if args.index else [])+['--check','--whitespace=error',str(patch)],check=True)
 +    files={}
-+    for part in data.decode().split('diff --git a/')[1:]:
++    for part in re.split(r'^diff --git a/',data.decode(),flags=re.M)[1:]:
 +        name=part.split(' b/',1)[0]
++        demand(name not in files and '\\n' not in name and not name.startswith('/') and '..' not in Path(name).parts,'unexpected file header')
 +        files[name]='\n'.join(s[1:] for s in part.splitlines() if s.startswith('+') and not s.startswith('+++'))
 +    cpp='\n'.join(v for p,v in files.items() if p.endswith(('.cpp','.h')))
 +    demand(not re.search(r'(?:\.|->)\s*close\s*\(',cpp),'raw close')
