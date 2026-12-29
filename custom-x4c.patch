@@ -1014,8 +1014,8 @@ new file mode 100644
 +    "003020600900305001001806400008102900700000008006708200002609500800203009005010300",
 +    "200080300060070084030500209000105408000000000402706000301007040720040060004010003"};
 +  const char* mateBoard[3]={
-+    ".......k.....K..........................................R.......",
-+    "k.........K....................................................R",
++    ".......k..............K.................................R.......",
++    "k................K.............................................R",
 +    "......k......ppp........................................R.....K."};
 +  const char* solutions[3]={"a8","h8","a8"};
 +  const char* quotes[7]={
@@ -2497,18 +2497,23 @@ diff --git a/lib/GfxRenderer/GfxRenderer.cpp b/lib/GfxRenderer/GfxRenderer.cpp
    refreshMode = applyPromotedRefresh(refreshMode);
    // The async path has no turn-off-screen hook, which the sunlight fading fix
    // relies on; keep those users on the blocking path.
-@@ -2785,6 +2788,7 @@
+@@ -2785,12 +2788,14 @@
  // void GfxRenderer::grayscaleRevert() const { display.grayscaleRevert(); }
  
  void GfxRenderer::displayGrayscaleBase(HalDisplay::RefreshMode fallback) const {
+-  absoluteGrayPlanes = false;
+-  display.displayGrayscaleBase(applyPromotedRefresh(fallback), fadingFix);
+-}
+-
+-bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDisplay::RefreshMode fallback) const {
+-  absoluteGrayPlanes = false;
 +  applyTaylorBadge();
-   absoluteGrayPlanes = false;
-   display.displayGrayscaleBase(applyPromotedRefresh(fallback), fadingFix);
- }
-@@ -2791,6 +2795,7 @@
- 
- bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDisplay::RefreshMode fallback) const {
-   absoluteGrayPlanes = false;
++  absoluteGrayPlanes = false;
++  display.displayGrayscaleBase(applyPromotedRefresh(fallback), fadingFix);
++}
++
++bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDisplay::RefreshMode fallback) const {
++  absoluteGrayPlanes = false;
 +  applyTaylorBadge();
    if (!display.displayGrayscaleBase(mode, promotedRefreshPending_ ? promotedRefresh_ : fallback, fadingFix))
      return false;
@@ -3054,18 +3059,14 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
  
  // A button contact is closed right now. Reads the Xteink ADC ladder, power pin, and T5S3 expander
  // key only; on other boards a press stops the build once the loop has debounced it.
-@@ -255,6 +176,7 @@
+@@ -255,19 +176,12 @@
    if (footnoteDepth > 0 && epub) saveLinkStack();
  
    section.reset();
-+  Storage.readerCache("");
-   CLIPPINGS.unload();
- #if CROSSPOINT_VECTOR_FONTS
-   bookFontSystem.close();  // holds a reference to epub
-@@ -259,15 +181,7 @@
- #if CROSSPOINT_VECTOR_FONTS
-   bookFontSystem.close();  // holds a reference to epub
- #endif
+-  CLIPPINGS.unload();
+-#if CROSSPOINT_VECTOR_FONTS
+-  bookFontSystem.close();  // holds a reference to epub
+-#endif
 -  if (pendingReadFolderMove && epub) {
 -    const std::string srcPath = epub->getPath();
 -    const std::string oldCachePath = epub->getCachePath();
@@ -3075,6 +3076,11 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
 -  } else {
 -    epub.reset();
 -  }
++  Storage.readerCache("");
++  CLIPPINGS.unload();
++#if CROSSPOINT_VECTOR_FONTS
++  bookFontSystem.close();  // holds a reference to epub
++#endif
 +  epub.reset();
  }
  
