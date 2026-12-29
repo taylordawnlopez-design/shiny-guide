@@ -859,9 +859,9 @@ new file mode 100644
 +       inkcards::get32(cache.data())==dailyNewCap&&inkcards::get32(cache.data()+4)==modified){
 +      decks=split(string(cache.begin()+8,cache.end()-4));
 +      bool ok=!decks.empty();
-+      for(auto& name:decks){
-+        auto leaf=name.substr(name.rfind('/')+1);
-+        if((name!=leaf&&name!="decks/"+leaf)||leaf.find('\\')!=string::npos||
++      for(auto& deckName:decks){
++        auto leaf=deckName.substr(deckName.rfind('/')+1);
++        if((deckName!=leaf&&deckName!="decks/"+leaf)||leaf.find('\\')!=string::npos||
 +           leaf.size()<=5||leaf.substr(leaf.size()-5)!=".deck")ok=false;
 +      }
 +      if(ok)return;
@@ -928,8 +928,8 @@ new file mode 100644
 +      return false;
 +    }
 +    if(!imported)return true;
-+    const auto& name=decks[deck];
-+    string legacy=state+inkcards::deckKey(name.substr(name.rfind('/')+1))+".rev";
++    const auto& deckName=decks[deck];
++    string legacy=state+inkcards::deckKey(deckName.substr(deckName.rfind('/')+1))+".rev";
 +    if(!Storage.exists(legacy.c_str())&&!Storage.exists((legacy+".bak").c_str()))return true;
 +    for(auto& path:{legacy,legacy+".bak"})
 +      if(rawFile(path,b)&&inkcards::importReviews(b.data(),b.size(),memory))return true;
