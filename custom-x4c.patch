@@ -84,7 +84,7 @@ diff --git a/lib/games_core/Sudoku.h b/lib/games_core/Sudoku.h
 new file mode 100644
 --- /dev/null
 +++ b/lib/games_core/Sudoku.h
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,97 @@
 +#pragma once
 +#include <stdint.h>
 +
@@ -127,6 +127,21 @@ new file mode 100644
 +            unsigned r=i/9*9+k, c=i%9+9*k, b=i/27*27+i%9/3*3+k/3*9+k%3;
 +            if ((r!=i && board[r]==d)||(c!=i && board[c]==d)||(b!=i && board[b]==d)) return false;
 +        }
++        return true;
++    }
++    constexpr bool preset(const char* puzzle,const char* answer,unsigned variant){
++        if(!puzzle||!answer)return false;
++        for(unsigned i=0;i<81;++i){
++            unsigned x=i%9,y=i/9;
++            if(variant&1u)x=8-x;
++            if(variant&2u)y=8-y;
++            unsigned j=(variant&4u)?9*x+y:9*y+x;
++            auto digit=[variant](char c){return uint8_t(c=='0'?0:1+(unsigned(c-'1')+variant/8)%9);};
++            if(answer[j]<'1'||answer[j]>'9'||(puzzle[j]!='0'&&puzzle[j]!=answer[j]))return false;
++            solution[i]=digit(answer[j]);grid[i]=clues[i]=digit(puzzle[j]);marks[i]=0;
++        }
++        count=0;
++        for(unsigned i=0;i<81;++i)if(!allowed(solution,i,solution[i]))return false;
 +        return true;
 +    }
 +    constexpr bool start(const char* puzzle) {
@@ -580,7 +595,7 @@ diff --git a/src/taylor/Cards.h b/src/taylor/Cards.h
 new file mode 100644
 --- /dev/null
 +++ b/src/taylor/Cards.h
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,244 @@
 +#pragma once
 +#include "Screen.h"
 +#include <esp_random.h>
@@ -609,10 +624,17 @@ new file mode 100644
 +  uint64_t minute()const{return uint64_t(time(nullptr))/60;}
 +  string filename()const{return "/inkcards/"+decks[deck];}
 +  string memoryPath()const{return state+"study-"+to_string(bookKey(filename()))+".bin";}
-+  void indexDecks(){
++  void indexDecks(bool refresh=false){
 +    decks.clear();get("cap.bin",dailyNewCap);
 +    Reader dir;dir.file=Storage.open("/inkcards");
 +    string list;
++    uint32_t modified=dir.file?dir.file.modificationTime():0;
++    Bytes cache;
++    if(!refresh&&modified&&load(state+"decks_index.bin",cache)&&cache.size()>=12&&
++       inkcards::get32(cache.data())==dailyNewCap&&inkcards::get32(cache.data()+4)==modified){
++      decks=split(string(cache.begin()+8,cache.end()-4));
++      if(!decks.empty())return;
++    }
 +    if(dir.file&&dir.file.isDirectory()){
 +      for(;;){
 +        Reader f;f.file=dir.file.openNextFile();if(!f.file)break;
@@ -622,10 +644,8 @@ new file mode 100644
 +    }
 +    std::sort(decks.begin(),decks.end());
 +    for(auto& d:decks)list+=d+"\n";
-+    Bytes cache;
-+    if(load(state+"decks_index.bin",cache)&&cache.size()>=8&&inkcards::get32(cache.data())==dailyNewCap&&
-+       string(cache.begin()+4,cache.end()-4)==list)return;
-+    Bytes body(4);inkcards::put32(body.data(),dailyNewCap);body.insert(body.end(),list.begin(),list.end());
++    Bytes body(8);inkcards::put32(body.data(),dailyNewCap);inkcards::put32(body.data()+4,modified);
++    body.insert(body.end(),list.begin(),list.end());
 +    saveBytes(state+"decks_index.bin",body.data(),body.size());
 +  }
 +  void readDeck(){
@@ -656,7 +676,7 @@ new file mode 100644
 +      type("Answer","",256,[this](string a){
 +        if(a.empty())return;
 +        if(!appendText(filename(),question+"\t"+a)){saved(false);return;}
-+        readDeck();saved(true);
++        readDeck();due();saved(true);
 +      });
 +    });
 +  }
@@ -666,7 +686,7 @@ new file mode 100644
 +      string d=s+".deck";auto path="/inkcards/"+d;
 +      if(Storage.exists(path.c_str())||Storage.exists((path+".bak").c_str())){notice="Deck exists";return;}
 +      if(!putText(path,"# Taylor\n")){saved(false);return;}
-+      indexDecks();deck=int(std::find(decks.begin(),decks.end(),d)-decks.begin());
++      indexDecks(true);deck=int(std::find(decks.begin(),decks.end(),d)-decks.begin());
 +      if(deck>=int(decks.size())){deck=0;return;}
 +      readDeck();view=Menu;pos=0;addCard();
 +    });
@@ -730,15 +750,17 @@ new file mode 100644
 +      if(second/5!=lastSecond){lastSecond=second/5;requestUpdate();}
 +    }
 +    Keys k;if(!keys(k))return;
++    RenderLock lock(*this);
 +    if(k.back){
 +      if(view==Decks){finish();return;}
 +      if(view==Menu){view=Decks;pos=deck;}
 +      else{view=Menu;pos=0;due();}
 +    }else if(view==Decks){
 +      if(k.ok){
++        if(pos==int(decks.size())+1){indexDecks(true);pos=0;requestUpdate();return;}
 +        if(pos==int(decks.size())){createDeck();return;}
 +        deck=pos;readDeck();due();pos=0;view=Menu;
-+      }else pos=cycle(pos,k.step(),int(decks.size())+1);
++      }else pos=cycle(pos,k.step(),int(decks.size())+2);
 +    }else if(view==Menu){
 +      if(k.ok){
 +        if(pos==7){addCard();return;}
@@ -774,7 +796,7 @@ new file mode 100644
 +  void render(RenderLock&&)override{
 +    head(view==Stats?"STATS 30D":"INKCARDS");
 +    if(view==Decks){
-+      auto list=decks;list.push_back("+ New deck");rows(list,pos);
++      auto list=decks;list.push_back("+ New deck");list.push_back("Refresh decks");rows(list,pos);
 +      line(694,"Select a deck to review",false,small);
 +    }else if(view==Menu){
 +      line(83,decks[deck]);line(139,to_string(queue.size())+" due   /   "+to_string(cards.size())+" cards");
@@ -919,7 +941,7 @@ diff --git a/src/taylor/Clock.h b/src/taylor/Clock.h
 new file mode 100644
 --- /dev/null
 +++ b/src/taylor/Clock.h
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,58 @@
 +#pragma once
 +#include "Screen.h"
 +#include <esp_system.h>
@@ -942,6 +964,7 @@ new file mode 100644
 +  }
 +  void loop() override {
 +    Keys k;if(!keys(k))return;
++    RenderLock lock(*this);
 +    if(k.back){if(field>0)--field;else if(!onDone)finish();requestUpdate();return;}
 +    if(k.dx)field=cycle(field,k.dx,6);
 +    int* part[]={&value.tm_year,&value.tm_mon,&value.tm_mday,&value.tm_hour,&value.tm_min};
@@ -981,7 +1004,7 @@ diff --git a/src/taylor/Games.h b/src/taylor/Games.h
 new file mode 100644
 --- /dev/null
 +++ b/src/taylor/Games.h
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,352 @@
 +#pragma once
 +#include "Screen.h"
 +#include "../../lib/games_core/Sudoku.h"
@@ -1013,6 +1036,9 @@ new file mode 100644
 +    "530070000600195000098000060800060003400803001700020006060000280000419005000080079",
 +    "003020600900305001001806400008102900700000008006708200002609500800203009005010300",
 +    "200080300060070084030500209000105408000000000402706000301007040720040060004010003"};
++  const char* solution[3]={"534678912672195348198342567859761423426853791713924856961537284287419635345286179",
++    "483921657967345821251876493548132976729564138136798245372689514814253769695417382",
++    "245981376169273584837564219976125438513498627482736951391657842728349165654812793"};
 +  const char* mateBoard[3]={
 +    ".......k..............K.................................R.......",
 +    "k................K.............................................R",
@@ -1032,8 +1058,8 @@ new file mode 100644
 +    "Length and volume\n1 inch = 25.4 mm\n1 foot = 30.48 cm\n1 mile = 1.609 km\n1 litre = 1,000 ml",
 +    "Study routine\nRecall without looking.\nCheck the answer.\nExplain each missed step.\nReview missed cards sooner."};
 +  void puzzleStart(){
-+    game.id%=3;
-+    if(!sudoku.start(puzzle[game.id])){notice="Invalid puzzle";return;}
++    game.id%=216;
++    if(!sudoku.preset(puzzle[game.id%3],solution[game.id%3],game.id/3)){notice="Invalid puzzle";return;}
 +    for(int i=0;i<81;++i)if(!sudoku.clues[i]){
 +      sudoku.grid[i]=game.values[i];sudoku.marks[i]=game.marks[i];
 +    }
@@ -1065,7 +1091,7 @@ new file mode 100644
 +    else if(k.rightHold)pencil=!pencil;
 +    else if(k.leftHold){dirty=sudoku.hint(cursor)||dirty;}
 +    else if(before&&k.ok){
-+      game.id=(game.id+1)%3;
++      game.id=(game.id+1)%216;
 +      std::memset(game.values,0,sizeof(game.values));std::memset(game.marks,0,sizeof(game.marks));
 +      puzzleStart();dirty=true;pick=-1;
 +    }else if(pick<0){
@@ -1077,12 +1103,12 @@ new file mode 100644
 +      if(sudoku.enter(cursor,pick,pencil&&pick)){dirty=true;pick=-1;}
 +      else notice="Conflict - choose another digit";
 +    }else pick=cycle(pick,k.step(),10);
-+    if(!before&&sudoku.finished()){++game.record[0];dirty=true;}
++    if(!before&&sudoku.finished()){++game.record[0];dirty=true;persist();}
 +  }
 +  void paintNine(){
 +    bool field=mode==Field;
 +    line(80,field?(game.mines.lost?"Mine hit":game.mines.cleared==71?"Cleared":to_string(game.mines.cleared)+" / 71 clear"):
-+      sudoku.finished()?"Solved! Select next":pencil?"Pencil marks":"Enter numbers");
++      sudoku.finished()?"Solved! Select next":pencil?"Pencil marks":"Puzzle "+to_string(game.id+1));
 +    for(int i=0;i<=9;++i){
 +      int x=24+48*i,y=141+48*i,w=field||i%3?1:3;
 +      renderer.drawLine(x,141,x,573,w,true);renderer.drawLine(24,y,456,y,w,true);
@@ -1247,6 +1273,7 @@ new file mode 100644
 +  void loop()override{
 +    timerTick();
 +    Keys k;if(!keys(k))return;
++    RenderLock lock(*this);
 +    if(preview){preview=false;display.setInverted(SETTINGS.screenInverted);requestUpdate();return;}
 +    if(k.back){
 +      if(mode<0){finish();return;}
@@ -1334,7 +1361,7 @@ diff --git a/src/taylor/Home.h b/src/taylor/Home.h
 new file mode 100644
 --- /dev/null
 +++ b/src/taylor/Home.h
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,165 @@
 +#pragma once
 +#include "Screen.h"
 +#include "Clock.h"
@@ -1381,7 +1408,7 @@ new file mode 100644
 +        break;
 +      }
 +      case 2:openGames(renderer,mappedInput,5);break;
-+      case 3:enterDeepSleep(false);return;
++      case 3:break;
 +      case 4:openGames(renderer,mappedInput,0);break;
 +      case 5:openGames(renderer,mappedInput,15);break;
 +      case 6:activityManager.pushActivity(std::make_unique<SetDateTimeActivity>(renderer,mappedInput));break;
@@ -1430,6 +1457,8 @@ new file mode 100644
 +  }
 +  void loop() override{
 +    Keys k;if(!keys(k))return;
++    if(k.ok&&quick==3){quick=-1;enterDeepSleep(false);return;}
++    RenderLock lock(*this);
 +    if(summary){summary=false;lastSession={};}
 +    else if(k.hold)quick=quick<0?0:-1;
 +    else if(quick>=0){
@@ -1502,7 +1531,7 @@ diff --git a/src/taylor/Library.h b/src/taylor/Library.h
 new file mode 100644
 --- /dev/null
 +++ b/src/taylor/Library.h
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,153 @@
 +#pragma once
 +#include "Screen.h"
 +#include <LibraryBuilder.h>
@@ -1612,6 +1641,7 @@ new file mode 100644
 +  void onEnter()override{RenderLock lock(*this);Activity::onEnter();rebuild(false);filter();requestUpdate();}
 +  void loop()override{
 +    Keys k;if(!keys(k))return;
++    RenderLock lock(*this);
 +    if(action>=0){
 +      if(k.back)action=-1;
 +      else if(k.ok){
@@ -1685,7 +1715,7 @@ new file mode 100644
 +    k.back=mappedInput.wasReleased(B::Back);
 +    k.ok=mappedInput.wasReleased(B::Confirm);
 +    k.dx=int(mappedInput.wasReleased(B::Right))-int(mappedInput.wasReleased(B::Left));
-+    k.dy=int(mappedInput.wasReleased(B::PageForward))-int(mappedInput.wasReleased(B::PageBack));
++    k.dy=int(mappedInput.wasReleased(B::Down))-int(mappedInput.wasReleased(B::Up));
 +    if(!(k.hold||k.leftHold||k.rightHold||k.back||k.ok||k.dx||k.dy))return false;
 +    notice.clear();return true;
 +  }
@@ -1748,7 +1778,7 @@ diff --git a/src/taylor/Store.h b/src/taylor/Store.h
 new file mode 100644
 --- /dev/null
 +++ b/src/taylor/Store.h
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,177 @@
 +#pragma once
 +#include <HalStorage.h>
 +#include <HalPowerManager.h>
@@ -1787,6 +1817,7 @@ new file mode 100644
 +  data.resize(n);
 +  if(n && r.read(data.data(),n)!=n)return false;
 +  if(!r.file.safeClose()) return false;
++  if(!binary && n==0)return false;
 +  if(!binary)return std::find(data.begin(),data.end(),0)==data.end();
 +  return inkcards::get32(data.data()+n-4)==inkcards::crc32(data.data(),n-4);
 +}
@@ -1799,6 +1830,7 @@ new file mode 100644
 +  auto parent=path.substr(0,path.rfind('/'));
 +  if(!Storage.ensureDirectoryExists(parent.c_str()))return false;
 +  string tmp=path+".tmp",bak=path+".bak";
++  if(!binary&&!n)return false;
 +  auto crc=inkcards::crc32(bytes,n);
 +  Writer w;
 +  if(!Storage.openFileForWrite("Taylor",tmp,w.file))return false;
@@ -1924,11 +1956,67 @@ new file mode 100644
 +  return v;
 +}
 +}
+diff --git a/src/taylor/USER_MANUAL.md.h b/src/taylor/USER_MANUAL.md.h
+new file mode 100644
+--- /dev/null
++++ b/src/taylor/USER_MANUAL.md.h
+@@ -0,0 +1,51 @@
++# Taylor.v1.0
++## Start here
++
++Use the front Left and Right buttons to move and Select to open. Use the two side buttons to move up and down. Press Back to return. A hold takes about two thirds of a second.
++
++If the reader asks for the date and time, use Left and Right to choose a field. Change the number with the side buttons. Select advances to the next field. Choose Save clock at the end. To make corrections, hold Select on Home and choose Set date & time. The same control is available under Settings → General → Clock.
++
++Day starts at 06:00 and Night starts at 18:00, using the reader's local clock. A manual change lasts until the next change of period or restart. The circular lightning gauge shows charge. When Charge appears, plug in the reader. Below 10% new saves can be refused. Leave the current screen open and charge before retrying a save.
++
++## Home and reading
++
++The top card resumes the most recent book still in progress. Its ring shows minutes read today against your goal. Use the side buttons to move between rows. Left and Right step through the card and the six commands. Back returns to the card.
++
++Hold Select on Home for eight quick commands. Choose Theme toggle, New day, Stats 30D, Sleep mode, Sudoku, Quick capture, Set date & time or Daily goal. Daily goal cycles between 30, 45 and 60 minutes. New day advances your reading calendar by one day. Use it only when the clock has lost a day. It does not set the clock.
++
++Browse opens your book folders. Library shows Recent, Title, Author, Genre and Read. Use Left and Right to switch tabs and the side buttons to choose a book. Genre uses the enclosing folder. Hold Select for search, reverse order, index refresh and the read status command. Back clears a search before leaving. Moving a book back to Library keeps its file in the same folder.
++
++When reading an EPUB, hold Select for focus mode. Hold Left to save the current page's text, up to about 2,048 bytes. Press Back within four seconds to undo. Highlights appear in sync/highlights.md. Finish a session by leaving the reader or putting it to sleep so progress can be saved. The session card appears on Home after at least two minutes. Press Select to dismiss it.
++
++## InkCards
++
++Choose a deck or New deck. Add a question and then its answer. You can also place a .deck text file in the inkcards folder. Use one card per line. Separate the question, answer and optional hint with a tab. Choose Refresh decks after copying files.
++
++In Study, try to recall the answer before pressing Select. Right shows a hint. Hold Select to star a card. Press Select to reveal the answer, choose Again, Hard, Good or Easy and press Select again. Each choice shows the next interval. Hold Left to undo your latest rating.
++
++Reviews come before new cards. Deck settings changes the daily allowance of new cards. Weak cards includes starred cards and cards you have missed. Quiz offers answer choices. True / False presents a question and a possible answer. Timed exam gives you two minutes. Add at least two cards before trying these modes.
++
++## Games
++
++- Sudoku. Use Left and Right for columns and the side buttons for rows. Select an empty square, choose a digit and press Select. Choose Erase to clear an answer. Underlined digits are yours. Hold Right to switch pencil marks on or off. The dots in each cell follow the positions of 1 through 9. Hold Left for a hint or hold Select to undo. Back cancels digit selection, then saves and leaves the board.
++- 2048. Slide with Left, Right and the side buttons. Hold Select to start again.
++- Minesweeper. Press Select to reveal or hold Select to flag. Hold Right for a new board.
++- Chess puzzles. Move the cursor to the square where the white rook should land for mate in one. Press Select. Uppercase pieces are white.
++- High scores lists solved Sudoku puzzles, best merge score, most safe squares cleared and successful mates. Read shelf shows the past 30 reading days.
++
++## Timers, notes and tools
++
++- Pomodoro. Select starts or pauses a 25-minute focus period or five-minute break. Hold Select to reset. Keep this screen open.
++- Breathing pacer. Follow the expanding and shrinking circle. Select pauses or resumes.
++- Dice and coin. Use an arrow to switch, then Select to roll or toss.
++- Daily quote and Reference sheets. Use arrows to browse.
++- Sleep manager. Choose one of 12 drawings or Shuffle. Hold Select for a preview. Press any button to return, then Select to save.
++- Field notes. Select adds a dated note. Left and Right browse notes. The side buttons switch among All, Today and Due. Hold Select to enter a review date and time, or to clear an existing review. Due dates do not wake the reader.
++- Daily checklist. Select adds an item. Hold Select to mark it done or reopen it.
++- Pocket writer. Select opens the editor. Save with the keyboard's confirmation key. Use the arrows to browse pages.
++- Quick capture inbox. Select adds a timestamped line to notes/inbox_notes.txt.
++- Diagnostics and theme. Check the clock, card size, memory and charge. Select changes theme.
++
++## Card folders
++
++Keep your books in Books and your study files in inkcards. Notes, highlights and sleep pictures have separate notes, sync and screensavers folders. Leave the inkcards/state folder and backup files in place. Eject the card in Windows before leaving USB Drive mode.
 diff --git a/tests/screens.cpp b/tests/screens.cpp
 new file mode 100644
 --- /dev/null
 +++ b/tests/screens.cpp
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,226 @@
 +#include "../lib/hal/TaylorPageCache.h"
 +#include <map>
 +#include <memory>
@@ -2022,7 +2110,7 @@ new file mode 100644
 +  template<class T>bool drawBitmap(const T&,int,int,int,int)const{return true;}
 +};
 +struct MappedInputManager{
-+  enum class Button{None,Confirm,Back,Left,Right,PageForward,PageBack};
++  enum class Button{None,Confirm,Back,Left,Right,Down,Up};
 +  Button key=Button::None;bool held=false;
 +  bool wasReleased(Button b){return !held&&b==key;}
 +  bool wasLongPressed(Button b,int){return held&&b==key;}
@@ -2130,6 +2218,25 @@ new file mode 100644
 +  InkCardsActivity cards(g,m);cards.onEnter();key(cards,B::Confirm);check("2 due");
 +  key(cards,B::Confirm);check("Q1");key(cards,B::Right);check("H1");key(cards,B::Confirm);check("Good");
 +  key(cards,B::Confirm);check("Q2");key(cards,B::Left,true);check("Q1");
++  for(int mode=0;mode<5;++mode){
++    InkCardsActivity trial(g,m);trial.onEnter();key(trial,B::Confirm);
++    for(int j=0;j<mode;++j)key(trial,B::Down);
++    key(trial,B::Confirm);
++    if(mode==2)check("True");
++    if(mode==4){nowMs+=120001;key(trial,B::None);check("Score");}
++    else key(trial,B::Back);
++  }
++  for(int id=0;id<216;++id){
++    const char* boards[]={"530070000600195000098000060800060003400803001700020006060000280000419005000080079",
++    "003020600900305001001806400008102900700000008006708200002609500800203009005010300",
++    "200080300060070084030500209000105408000000000402706000301007040720040060004010003"};
++    const char* answers[]={"534678912672195348198342567859761423426853791713924856961537284287419635345286179",
++    "483921657967345821251876493548132976729564138136798245372689514814253769695417382",
++    "245981376169273584837564219976125438513498627482736951391657842728349165654812793"};
++    Sudoku puzzle;assert(puzzle.preset(boards[id%3],answers[id%3],id/3));
++    for(int n=0;n<81;++n)if(!puzzle.clues[n])assert(puzzle.hint(n));
++    assert(puzzle.finished());
++  }
 +  for(int i=0;i<17;++i){
 +    GamesActivity a(g,m,i);a.onEnter();a.render(RenderLock{});assert(g.taylorMarked&&!g.words.empty());
 +    key(a,B::Right);key(a,B::Confirm);key(a,B::Back);a.onExit();
@@ -3059,14 +3166,8 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
  
  // A button contact is closed right now. Reads the Xteink ADC ladder, power pin, and T5S3 expander
  // key only; on other boards a press stops the build once the loop has debounced it.
-@@ -255,19 +176,12 @@
-   if (footnoteDepth > 0 && epub) saveLinkStack();
- 
-   section.reset();
--  CLIPPINGS.unload();
--#if CROSSPOINT_VECTOR_FONTS
--  bookFontSystem.close();  // holds a reference to epub
--#endif
+@@ -261,13 +182,6 @@
+ #endif
 -  if (pendingReadFolderMove && epub) {
 -    const std::string srcPath = epub->getPath();
 -    const std::string oldCachePath = epub->getCachePath();
@@ -3076,12 +3177,8 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
 -  } else {
 -    epub.reset();
 -  }
-+  Storage.readerCache("");
-+  CLIPPINGS.unload();
-+#if CROSSPOINT_VECTOR_FONTS
-+  bookFontSystem.close();  // holds a reference to epub
-+#endif
 +  epub.reset();
++  Storage.readerCache("");
  }
  
  bool EpubReaderActivity::loadBook() {
