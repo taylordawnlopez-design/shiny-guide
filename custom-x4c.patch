@@ -929,13 +929,15 @@ diff --git a/src/main.cpp b/src/main.cpp
 diff --git a/src/activities/boot_sleep/BootActivity.cpp b/src/activities/boot_sleep/BootActivity.cpp
 --- a/src/activities/boot_sleep/BootActivity.cpp
 +++ b/src/activities/boot_sleep/BootActivity.cpp
-@@ -1,4 +1,4 @@
--#include "BootActivity.h"
-+#include "BootActivity.h"\n#if FREEINK_DEVICE_X4CLASSIC\n#include "../home/TaylorArt.h"\n#endif
+@@ -1,4 +1,7 @@
+ #include "BootActivity.h"
++#if FREEINK_DEVICE_X4CLASSIC
++#include "../home/TaylorArt.h"
++#endif
  
  #include <GfxRenderer.h>
  #include <I18n.h>
-@@ -8,6 +8,10 @@
+@@ -8,6 +11,10 @@
  
  void BootActivity::onEnter() {
    Activity::onEnter();
