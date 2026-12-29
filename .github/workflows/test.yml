@@ -49,6 +49,8 @@ jobs:
           These tests use a simulated display and storage. Physical device acceptance remains separate.
           END
   build:
+    env:
+      TAYLOR_EXPORT: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == 'c887b842a6272f396bdd9bf846b12a8bcb0267cf' }}
     needs: host-tests
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -104,6 +106,9 @@ jobs:
           assert len(data)>100000 and data[0]==0xe9 and int.from_bytes(data[12:14],'little')==9
           assert data[23]==1 and hashlib.sha256(data[:-32]).digest()==data[-32:]
           assert b'Taylor.v1.0' in data
+          export=os.environ.get('TAYLOR_EXPORT')=='true'
+          if export:
+              assert sha(Path('custom-x4c.patch').read_bytes())=='e41bedffa42329f0d3f3c514d7601ebe066d8c7f87bc2107ab9b6299e2695aa9'
           warnings=re.findall(r'\[-W(?:shadow|sign-compare)(?:=[^]]+)?\]',log)
           summary=['## X4 Classic (x4c) Firmware Receipt','',
                    '| Metric | Value | Gate |','|---|---|---|',
@@ -122,14 +127,24 @@ jobs:
                       f'| Image size | {len(data):,} B | firmware.bin |',
                       f'| Image SHA-256 | {sha(data)} | ESP32-S3 embedded digest verified |',
                       f'| Patch SHA-256 | {sha(Path("custom-x4c.patch").read_bytes())} | LF-only patch |',
-                      '| Publication | Withheld | Requires device acceptance |']
+                      '| Output | Taylor.v1.0.bin | Host and ESP32-S3 checks |' if export else '| Output | Receipt only | No image upload |']
           receipt='\n'.join(summary)+'\n'
           print(receipt)
           Path('receipt.md').write_text(receipt)
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as report:
               report.write(receipt)
           if failures: raise RuntimeError('Failed gates '+', '.join(failures))
+          if export:
+              Path('Taylor.v1.0.bin').write_bytes(data)
+              assert sha(Path('Taylor.v1.0.bin').read_bytes())==sha(data)
           PY
+      - name: Upload the requested X4 Classic application image
+        if: success() && env.TAYLOR_EXPORT == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          path: Taylor.v1.0.bin
+          archive: false
+          if-no-files-found: error
       - uses: actions/upload-artifact@v6
         if: always()
         with:
