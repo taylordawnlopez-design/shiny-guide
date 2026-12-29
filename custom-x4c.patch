@@ -2,7 +2,7 @@ diff --git a/USER_MANUAL.md b/USER_MANUAL.md
 new file mode 100644
 --- /dev/null
 +++ b/USER_MANUAL.md
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,53 @@
 +# Taylor.v1.0
 +## Start here
 +
@@ -24,7 +24,9 @@ new file mode 100644
 +
 +## InkCards
 +
-+Choose a deck or New deck. Add a question and then its answer. You can also place a .deck text file in the inkcards folder. Use one card per line. Separate the question, answer and optional hint with a tab. Choose Refresh decks after copying files.
++Choose a deck or New deck. Add a question and then its answer. Place decks in inkcards or inkcards/decks, then choose Refresh decks. For a text .deck file, put each card on its own line and separate the question, answer and optional hint with tabs. Keep each deck under 2 MB and at most 4,096 cards.
++
++InkCards binary decks open directly. For your first review, keep the matching .rev file in inkcards/state to bring over due dates, stars and past misses. Taylor keeps its own progress and any new cards separately in inkcards/state. Keep the deck name and folder unchanged, and back up the whole inkcards folder.
 +
 +In Study, try to recall the answer before pressing Select. Right shows a hint. Hold Select to star a card. Press Select to reveal the answer, choose Again, Hard, Good or Easy and press Select again. Each choice shows the next interval. Hold Left to undo your latest rating.
 +
@@ -543,6 +545,121 @@ new file mode 100644
 +    return false;
 +}
 +}
+diff --git a/lib/inkcards_core/Deck.h b/lib/inkcards_core/Deck.h
+new file mode 100644
+--- /dev/null
++++ b/lib/inkcards_core/Deck.h
+@@ -0,0 +1,110 @@
++#pragma once
++#include "Timeline.h"
++#include <algorithm>
++#include <string>
++#include <vector>
++namespace inkcards {
++inline uint32_t fnv(const std::string& key){
++    uint32_t id=2166136261u;
++    for(unsigned char c:key)id=(id^c)*16777619u;
++    return id;
++}
++inline std::string deckKey(const std::string& file){
++    auto id=fnv(file);
++    std::string result;
++    for(int shift=28;shift>=0;shift-=4)result+="0123456789abcdef"[(id>>shift)&15];
++    return result;
++}
++struct Progress {
++    Card card{};
++    uint32_t id=0,first=0;
++    uint16_t misses=0;
++    uint8_t star=0;
++};
++struct Question {
++    std::string front,back,hint;
++    Progress memory{};
++};
++inline bool signature(const uint8_t* p,size_t n,const char* tag){
++    return n>=4&&std::equal(p,p+4,tag);
++}
++inline bool fieldLength(const uint8_t*& p,const uint8_t* end,size_t& len){
++    uint32_t value=0;
++    for(unsigned shift=0;shift<=28&&p<end;shift+=7){
++        uint32_t b=*p++;
++        if(shift==28&&b>15)return false;
++        value|=(b&127u)<<shift;
++        if(!(b&128u)){
++            len=value;
++            return len<=size_t(end-p);
++        }
++    }
++    return false;
++}
++// INKD v1 uses absolute offsets and length-prefixed UTF-8 fields.
++inline bool importDeck(const uint8_t* p,size_t n,std::vector<Question>& out){
++    if(n<20||!signature(p,n,"INKD")||p[4]!=1||n>2097152)return false;
++    size_t count=get32(p+8),table=get32(p+12),data=get32(p+16);
++    if(count>4096||table<20||table>n||count>(n-table)/4||data<table+count*4||data>n)return false;
++    std::vector<Question> parsed;
++    parsed.reserve(count);
++    std::vector<uint32_t> ids;
++    ids.reserve(count);
++    for(size_t i=0;i<count;++i){
++        auto offset=get32(p+table+4*i);
++        size_t stop=(i+1==count)?n:get32(p+table+4*(i+1));
++        if(offset<data||stop>n||stop<offset||stop-offset<5)return false;
++        const uint8_t* cur=p+offset;
++        Question q;
++        q.memory.id=get32(cur);
++        ids.push_back(q.memory.id);
++        auto fields=cur[4];cur+=5;
++        for(unsigned j=0;j<fields;++j){
++            if(cur==p+stop)return false;
++            auto type=*cur++;
++            size_t len=0;
++            if(!fieldLength(cur,p+stop,len))return false;
++            if(type==0||type==1||type==5){
++                if(len>16384||std::find(cur,cur+len,uint8_t(0))!=cur+len)return false;
++                auto& dest=type==0?q.front:type==1?q.back:q.hint;
++                dest.assign(reinterpret_cast<const char*>(cur),len);
++            }
++            cur+=len;
++        }
++        if(cur!=p+stop||q.front.empty()||q.back.empty())return false;
++        parsed.push_back(std::move(q));
++    }
++    std::sort(ids.begin(),ids.end());
++    if(std::adjacent_find(ids.begin(),ids.end())!=ids.end())return false;
++    out.swap(parsed);
++    return true;
++}
++// Read legacy schedules without rewriting the user's original review files.
++inline bool importReviews(const uint8_t* data,size_t size,std::vector<Progress>& out){
++    if(size<20||!signature(data,size,"INKR")||(data[4]!=1&&data[4]!=2))return false;
++    if(data[4]==2){
++        if(size<24||get32(data+size-4)!=crc32(data,size-4))return false;
++        size-=4;
++    }
++    uint32_t count=get32(data+16);
++    if(count>65535||(size-20)%16||(size-20)/16!=count)return false;
++    std::vector<Progress> tmp;
++    tmp.reserve(count);
++    for(unsigned i=0;i<count;++i){
++        auto p=data+20+16*i;
++        Progress row;
++        row.id=get32(p);
++        if(i&&tmp.back().id>=row.id)return false;
++        auto day=get32(p+4);
++        row.card.dueMinute=uint64_t(day)*1440;
++        row.card.study.interval=std::min<unsigned>(36500,get16(p+8));
++        row.card.study.ease=std::clamp<unsigned>((get16(p+10)+5)/10,130,1000);
++        row.card.study.repetitions=p[12];row.misses=p[13];
++        row.star=data[4]==2?p[15]&1:0;
++        if(day||row.misses||row.card.study.repetitions)row.first=1;
++        tmp.push_back(row);
++    }
++    out.swap(tmp);
++    return true;
++}
++}
 diff --git a/lib/inkcards_core/Review.h b/lib/inkcards_core/Review.h
 new file mode 100644
 --- /dev/null
@@ -704,19 +821,16 @@ diff --git a/src/taylor/Cards.h b/src/taylor/Cards.h
 new file mode 100644
 --- /dev/null
 +++ b/src/taylor/Cards.h
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,303 @@
 +#pragma once
 +#include "Screen.h"
++#include "../../lib/inkcards_core/Deck.h"
 +#include <esp_random.h>
 +namespace taylor {
 +class InkCardsActivity final:public Screen {
-+  struct State {
-+    inkcards::Card card{};
-+    uint32_t id=0,first=0;
-+    uint16_t misses=0;
-+    uint8_t star=0;
-+  };
-+  struct Question {string front,back,hint;State memory;};
++  using State=inkcards::Progress;
++  using Question=inkcards::Question;
++  bool imported=false,locked=false;
 +  enum View {Decks,Menu,Study,Quiz,Truth,Weak,Exam,Options,Report,Stats};
 +  View view=Decks;
 +  std::vector<string> decks;
@@ -736,56 +850,117 @@ new file mode 100644
 +  void indexDecks(bool refresh=false){
 +    decks.clear();get("cap.bin",dailyNewCap);
 +    Reader dir;dir.file=Storage.open("/inkcards");
++    Reader nested;nested.file=Storage.open("/inkcards/decks");
 +    string list;
 +    uint32_t modified=dir.file?dir.file.modificationTime():0;
++    if(nested.file&&nested.file.isDirectory())modified^=nested.file.modificationTime()*16777619u;
 +    Bytes cache;
 +    if(!refresh&&modified&&load(state+"decks_index.bin",cache)&&cache.size()>=12&&
 +       inkcards::get32(cache.data())==dailyNewCap&&inkcards::get32(cache.data()+4)==modified){
 +      decks=split(string(cache.begin()+8,cache.end()-4));
-+      if(!decks.empty())return;
-+    }
-+    if(dir.file&&dir.file.isDirectory()){
-+      for(;;){
-+        Reader f;f.file=dir.file.openNextFile();if(!f.file)break;
-+        char buf[192]{};f.file.getName(buf,sizeof(buf));string s=buf;
-+        if(!f.file.isDirectory()&&s.size()>5&&s.substr(s.size()-5)==".deck")decks.push_back(s);
++      bool ok=!decks.empty();
++      for(auto& name:decks){
++        auto leaf=name.substr(name.rfind('/')+1);
++        if((name!=leaf&&name!="decks/"+leaf)||leaf.find('\\')!=string::npos||
++           leaf.size()<=5||leaf.substr(leaf.size()-5)!=".deck")ok=false;
 +      }
++      if(ok)return;
++      decks.clear();
 +    }
++    auto scan=[this](Reader& root,const string& prefix){
++      if(!root.file||!root.file.isDirectory())return;
++      for(;;){
++        Reader f;f.file=root.file.openNextFile();if(!f.file)break;
++        char buf[192]{};f.file.getName(buf,sizeof(buf));string s=buf;
++        if(!f.file.isDirectory()&&s.size()>5&&s.substr(s.size()-5)==".deck")decks.push_back(prefix+s);
++      }
++    };
++    scan(dir,"");scan(nested,"decks/");
 +    std::sort(decks.begin(),decks.end());
 +    for(auto& d:decks)list+=d+"\n";
 +    Bytes body(8);inkcards::put32(body.data(),dailyNewCap);inkcards::put32(body.data()+4,modified);
 +    body.insert(body.end(),list.begin(),list.end());
 +    saveBytes(state+"decks_index.bin",body.data(),body.size());
 +  }
++  string extraPath()const{return state+"extra-"+to_string(bookKey(filename()))+".tsv";}
++  bool addLines(const string& text){
++    for(const auto& record:split(text)){
++      if(record.empty()||record=="# Taylor")continue;
++      auto v=split(record,'\t');
++      if(v.size()<2||v[0].empty()||v[1].empty()||cards.size()>=4096)return false;
++      Question q{v[0],v[1],v.size()>2?v[2]:"",{}};
++      q.memory.id=inkcards::fnv(q.front+"\t"+q.back);
++      cards.push_back(std::move(q));
++    }
++    return true;
++  }
++  bool readContent(){
++    for(const auto& path:{filename(),filename()+".bak"}){
++      cards.clear();
++      Bytes source;
++      if(!rawFile(path,source))continue;
++      imported=inkcards::signature(source.data(),source.size(),"INKD");
++      if(imported){
++        if(!inkcards::importDeck(source.data(),source.size(),cards))continue;
++        auto extra=extraPath();
++        if(Storage.exists(extra.c_str())||Storage.exists((extra+".bak").c_str())){
++          auto text=textFile(extra);
++          if(text.empty()||!addLines(text))return false;
++        }
++      }else{
++        if(std::find(source.begin(),source.end(),0)!=source.end()||
++            !addLines(string(source.begin(),source.end())))continue;
++      }
++      return true;
++    }
++    return false;
++  }
++  bool loadProgress(std::vector<State>& memory){
++    auto primary=memoryPath();
++    Bytes b;
++    if(Storage.exists(primary.c_str())||Storage.exists((primary+".bak").c_str())){
++      for(auto& path:{primary,primary+".bak"}){
++        if(!readFile(path,b,true)||((b.size()-4)%sizeof(State)))continue;
++        memory.resize((b.size()-4)/sizeof(State));
++        if(!memory.empty())std::memcpy(memory.data(),b.data(),b.size()-4);
++        return true;
++      }
++      return false;
++    }
++    if(!imported)return true;
++    const auto& name=decks[deck];
++    string legacy=state+inkcards::deckKey(name.substr(name.rfind('/')+1))+".rev";
++    if(!Storage.exists(legacy.c_str())&&!Storage.exists((legacy+".bak").c_str()))return true;
++    for(auto& path:{legacy,legacy+".bak"})
++      if(rawFile(path,b)&&inkcards::importReviews(b.data(),b.size(),memory))return true;
++    return false;
++  }
 +  void readDeck(){
 +    cards.clear();previous=-1;canUndo=false;
-+    Bytes b;std::vector<State> memory;
-+    if(load(memoryPath(),b)&&(b.size()-4)%sizeof(State)==0){
-+      memory.resize((b.size()-4)/sizeof(State));
-+      if(!memory.empty())std::memcpy(memory.data(),b.data(),b.size()-4);
-+    }
-+    for(auto& record:split(textFile(filename()))){
-+      auto v=split(record,'\t');
-+      if(v.size()<2||v[0].empty()||v[1].empty())continue;
-+      Question q{v[0],v[1],v.size()>2?v[2]:"",{}};
-+      q.memory.id=inkcards::BookLedger::computeBookHash(q.front.c_str(),q.back.c_str());
-+      for(auto& row:memory)if(row.id==q.memory.id){q.memory=row;break;}
-+      cards.push_back(std::move(q));
++    std::vector<State> memory;
++    locked=!readContent()||!loadProgress(memory);
++    if(locked){cards.clear();notice="Check deck or review file";return;}
++    std::sort(memory.begin(),memory.end(),[](const State& a,const State& b){return a.id<b.id;});
++    for(auto& q:cards){
++      auto it=std::lower_bound(memory.begin(),memory.end(),q.memory.id,[](const State& a,uint32_t id){return a.id<id;});
++      if(it!=memory.end()&&it->id==q.memory.id)q.memory=*it;
 +    }
 +  }
 +  bool persist(){
++    if(locked)return false;
 +    std::vector<State> m;
 +    for(auto& q:cards)m.push_back(q.memory);
 +    return saveBytes(memoryPath(),m.data(),m.size()*sizeof(State));
 +  }
 +  void addCard(){
++    if(locked||cards.size()>=4096){notice="Check deck or review file";requestUpdate();return;}
 +    type("Question","",192,[this](string s){
 +      if(s.empty())return;
 +      question=s;
 +      type("Answer","",256,[this](string a){
 +        if(a.empty())return;
-+        if(!appendText(filename(),question+"\t"+a)){saved(false);return;}
-+        readDeck();due();saved(true);
++        if(!appendText(imported?extraPath():filename(),question+"\t"+a)){saved(false);return;}
++        readDeck();due();if(!locked)saved(true);
 +      });
 +    });
 +  }
@@ -873,6 +1048,7 @@ new file mode 100644
 +    }else if(view==Menu){
 +      if(k.ok){
 +        if(pos==7){addCard();return;}
++        if(locked&&pos<5){notice="Check deck or review file";requestUpdate();return;}
 +        if(pos<5&&cards.empty()){notice="Add a card first";requestUpdate();return;}
 +        if((pos==1||pos==2||pos==4)&&cards.size()<2){notice="Add another card first";requestUpdate();return;}
 +        const View modes[]={Study,Quiz,Truth,Weak,Exam,Options,Stats};
@@ -1889,7 +2065,7 @@ diff --git a/src/taylor/Store.h b/src/taylor/Store.h
 new file mode 100644
 --- /dev/null
 +++ b/src/taylor/Store.h
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,232 @@
 +#pragma once
 +#include <HalStorage.h>
 +#include <HalPowerManager.h>
@@ -1920,15 +2096,19 @@ new file mode 100644
 +  size_t write(const void* src,size_t n) override {return file.write(src,n);}
 +  ~Writer() override {if(file)file.safeClose();}
 +};
-+inline bool readFile(const string& path,Bytes& data,bool binary,size_t limit=2097152){
++inline bool rawFile(const string& path,Bytes& data,size_t limit=2097152){
 +  Reader r;
 +  if(!Storage.openFileForRead("Taylor",path,r.file))return false;
 +  size_t n=r.size();
-+  if(n>limit || (binary && n<4))return false;
++  if(!n||n>limit)return false;
 +  data.resize(n);
 +  if(n && r.read(data.data(),n)!=n)return false;
-+  if(!r.file.safeClose()) return false;
-+  if(!binary && n==0)return false;
++  return r.file.safeClose();
++}
++inline bool readFile(const string& path,Bytes& data,bool binary,size_t limit=2097152){
++  if(!rawFile(path,data,limit))return false;
++  size_t n=data.size();
++  if(binary&&n<4)return false;
 +  if(!binary)return std::find(data.begin(),data.end(),0)==data.end();
 +  return inkcards::get32(data.data()+n-4)==inkcards::crc32(data.data(),n-4);
 +}
@@ -2122,7 +2302,7 @@ diff --git a/tests/screens.cpp b/tests/screens.cpp
 new file mode 100644
 --- /dev/null
 +++ b/tests/screens.cpp
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,339 @@
 +#include "../lib/hal/TaylorPageCache.h"
 +#include <map>
 +#include <memory>
@@ -2200,11 +2380,32 @@ new file mode 100644
 +  mutable unsigned pixels=0,frames=0;
 +  mutable string words;
 +  int getScreenWidth()const{return orientation==Portrait?480:800;}
-+  void drawLine(int,int,int,int,int=1,bool=true)const{}
-+  void drawRect(int,int,int,int,int=1,bool=true)const{}
-+  void fillRect(int,int,int,int,bool=true)const{}
-+  void drawPixel(int x,int y,bool)const{
++  mutable Blob frame=Blob(480*800);
++  bool ink(int x,int y)const{return frame.at(y*getScreenWidth()+x);}
++  void mark(int x,int y,bool black)const{
++    if(x>=0&&x<getScreenWidth()&&y>=0&&y<(orientation==Portrait?800:480))
++      frame[y*getScreenWidth()+x]=black;
++  }
++  void fillRect(int x,int y,int w,int h,bool black=true)const{
++    for(int j=0;j<h;++j)for(int i=0;i<w;++i)mark(x+i,y+j,black);
++  }
++  void drawLine(int x,int y,int u,int v,int weight=1,bool black=true)const{
++    int dx=std::abs(u-x),dy=-std::abs(v-y),err=dx+dy;
++    for(;;){
++      fillRect(x-weight/2,y-weight/2,weight,weight,black);
++      if(x==u&&y==v)break;
++      int twice=2*err;
++      if(twice>=dy){err+=dy;x+=x<u?1:-1;}
++      if(twice<=dx){err+=dx;y+=y<v?1:-1;}
++    }
++  }
++  void drawRect(int x,int y,int w,int h,int weight=1,bool black=true)const{
++    fillRect(x,y,w,weight,black);fillRect(x,y+h-weight,w,weight,black);
++    fillRect(x,y,weight,h,black);fillRect(x+w-weight,y,weight,h,black);
++  }
++  void drawPixel(int x,int y,bool black)const{
 +    assert(x>=0&&x<getScreenWidth()&&y>=0&&y< (orientation==Portrait?800:480));++pixels;
++    mark(x,y,black);
 +  }
 +  int getTextWidth(int,const char* s)const{return int(strlen(s))*12;}
 +  void drawText(int,int,int,const char* s,bool=true)const{words+=s;words+='\n';}
@@ -2212,7 +2413,7 @@ new file mode 100644
 +  string truncatedText(int,const char* s,int)const{return s;}
 +  vector<string> wrappedText(int,const char* s,int,int)const{return {s};}
 +  void displayBuffer(int=1)const{++frames;}
-+  void clearScreen()const{pixels=0;words.clear();taylorMarked=false;}
++  void clearScreen()const{std::fill(frame.begin(),frame.end(),0);pixels=0;words.clear();taylorMarked=false;}
 +  template<class T>bool drawBitmap(const T&,int,int,int,int)const{return true;}
 +};
 +struct MappedInputManager{
@@ -2306,14 +2507,31 @@ new file mode 100644
 +  auto check=[&](const string& s){if(g.words.find(s)==string::npos){std::cerr<<"Missing "<<s<<" in "<<g.words;std::abort();}};
 +  disk["/screensavers/home_art.bin"].resize(7952);
 +  disk["/screensavers/light/home_art.bin"].resize(7952);
++  disk["/screensavers/light/home_art.bin"][0]=0x81;
++  disk["/screensavers/light/home_art.bin"].back()=1;
++  auto& dark=disk["/screensavers/home_art.bin"];
++  for(size_t j=0;j<dark.size();++j)dark[j]=~disk["/screensavers/light/home_art.bin"][j];
++  for(bool inverted:{true,false}){
++    display.setInverted(inverted);g.clearScreen();assert(hero(g,0,0));
++    assert(g.ink(0,0)&&!g.ink(1,0)&&g.ink(7,0)&&g.ink(223,283));
++  }
++  g.clearScreen();powerManager.level=9;badge(g);check("Charge 9%");
++  assert(g.ink(458,6)&&g.ink(458,20)&&!g.ink(444,6));
++  powerManager.level=90;g.clearScreen();
 +  disk["/Books/A.epub"]={42};
 +  disk["/index"]={1};
 +  splash(g);assert(g.frames==1&&g.pixels==224*284&&g.taylorMarked);
 +  for(int i=1;i<=12;++i){disk["/screensavers/slot"+std::to_string(i)+".bin"].resize(48000);
 +    assert(sleepPlate(g,i)&&g.pixels==800*480);}
++  disk["/screensavers/slot1.bin"].pop_back();
++  auto before=g.frames;assert(!sleepPlate(g,1)&&g.frames==before&&g.orientation==GfxRenderer::Portrait);
++  disk["/screensavers/slot1.bin"].push_back(0);
 +  HomeActivity h(g,m);h.onEnter();h.render(RenderLock{});
 +  check("RESUME");check("43%");check("ALL-TIME");assert(g.pixels==224*284);
-+  key(h,B::Confirm,true);check("QUICK COMMANDS");key(h,B::Back);
++  assert(g.ink(242,492)&&!g.ink(243,492)&&g.ink(465,775));
++  for(int j=0;j<6;++j)assert(g.ink(15+228*(j%2),249+74*(j/2)));
++  assert(g.ink(401,89)&&g.ink(140,218)&&g.ink(17,542));
++  key(h,B::Confirm,true);check("QUICK COMMANDS");assert(g.ink(24,124)&&!g.ink(140,203));key(h,B::Back);
 +  key(h,B::Confirm,true);key(h,B::Confirm);assert(display.isInverted());
 +  key(h,B::Confirm,true);key(h,B::Confirm);assert(!display.isInverted());
 +  key(h,B::Confirm,true);key(h,B::Left);key(h,B::Confirm);assert(goal()==45);
@@ -2360,6 +2578,41 @@ new file mode 100644
 +    if(mode==2)check("True");
 +    if(mode==4){nowMs+=120001;key(trial,B::None);check("Score");}
 +    else key(trial,B::Back);
++  }
++  {
++    Blob deckBytes={73,78,75,68,1,0,35,0,2,0,0,0,20,0,0,0,28,0,0,0,28,0,0,0,45,0,0,0,1,0,0,0,3,0,2,81,49,1,2,65,49,5,2,72,49,2,0,0,0,3,0,2,81,50,1,2,65,50,5,2,72,50},reviews={73,78,75,82,2,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0,144,95,1,0,18,0,20,10,3,2,2,1,82,132,174,28};
++    vector<inkcards::Question> decoded;
++    for(size_t n=0;n<deckBytes.size();++n)assert(!inkcards::importDeck(deckBytes.data(),n,decoded));
++    for(size_t n=0;n<deckBytes.size();++n){
++      auto truncated=deckBytes;
++      truncated[n]^=255;
++      inkcards::importDeck(truncated.data(),truncated.size(),decoded);
++    }
++    assert(inkcards::importDeck(deckBytes.data(),deckBytes.size(),decoded)&&decoded.size()==2);
++    assert(decoded[1].hint=="H2"&&decoded[0].back=="A1");
++    auto invalid=deckBytes;invalid[24]=255;
++    assert(!inkcards::importDeck(invalid.data(),invalid.size(),decoded)&&decoded.size()==2);
++    vector<inkcards::Progress> memory;
++    for(size_t i=0;i<reviews.size();++i){
++      auto bad=reviews;bad[i]^=1;
++      assert(!inkcards::importReviews(bad.data(),bad.size(),memory));
++    }
++    assert(inkcards::importReviews(reviews.data(),reviews.size(),memory)&&memory.size()==1);
++    assert(memory[0].star&&memory[0].card.study.ease==258&&memory[0].misses==2&&!memory[0].card.due(10));
++    auto v1=reviews;v1.resize(36);v1[4]=1;
++    assert(inkcards::importReviews(v1.data(),v1.size(),memory)&&!memory[0].star);
++    string src="/inkcards/Test.deck";
++    auto memo=state+"study-"+to_string(bookKey(src))+".bin";
++    disk.erase(memo);disk.erase(memo+".bak");
++    string rev=state+"a51bfec4.rev";
++    disk[src]=deckBytes;disk[rev]=reviews;disk[rev+".bak"]=reviews;disk[rev][10]^=1;
++    InkCardsActivity binary(g,m);binary.onEnter();key(binary,B::Confirm);check("1 due");
++    key(binary,B::Confirm);check("Q2");key(binary,B::Right);check("H2");
++    key(binary,B::Back);key(binary,B::Left);key(binary,B::Confirm);check("3 cards");
++    assert(disk.at(src)==deckBytes&&disk.at(rev+".bak")==reviews&&disk.at(rev)!=reviews);
++    disk[src]=invalid;
++    InkCardsActivity broken(g,m);broken.onEnter();key(broken,B::Confirm);check("Check deck or review file");
++    disk[src]=deckBytes;
 +  }
 +  for(int id=0;id<216;++id){
 +    const char* boards[]={"530070000600195000098000060800060003400803001700020006060000280000419005000080079",
