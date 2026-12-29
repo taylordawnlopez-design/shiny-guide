@@ -28,6 +28,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/platforms
+            ~/.platformio/packages
+            ~/.platformio/penv
+          key: taylor-x4c-311-v1
       - name: Install build dependencies
         working-directory: upstream
         run: |
@@ -54,13 +61,6 @@ jobs:
           print("Verified ESP32-S3 application", len(data), "bytes")
           PY
           sha256sum Taylor.v1.0-X4-Classic.bin | tee Taylor.v1.0-X4-Classic.sha256 >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Taylor.v1.0-X4-Classic
-          path: |
-            Taylor.v1.0-X4-Classic.bin
-            Taylor.v1.0-X4-Classic.sha256
-          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
