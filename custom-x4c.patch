@@ -2328,7 +2328,7 @@ diff --git a/tests/screens.cpp b/tests/screens.cpp
 new file mode 100644
 --- /dev/null
 +++ b/tests/screens.cpp
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,380 @@
 +#include "../lib/hal/TaylorPageCache.h"
 +#include <map>
 +#include <memory>
@@ -2574,7 +2574,8 @@ new file mode 100644
 +  powerManager.level=90;g.clearScreen();
 +  disk["/Books/A.epub"]={42};
 +  disk["/index"]={1};
-+  splash(g);assert(g.frames==1&&g.pixels==224*284&&g.taylorMarked);
++  auto priorFrames=g.frames;
++  splash(g);assert(g.frames==priorFrames+1&&g.pixels==224*284&&g.taylorMarked);
 +  for(int i=1;i<=12;++i){disk["/screensavers/slot"+std::to_string(i)+".bin"].resize(48000);
 +    assert(sleepPlate(g,i)&&g.pixels==800*480);}
 +  disk["/screensavers/slot1.bin"].pop_back();
