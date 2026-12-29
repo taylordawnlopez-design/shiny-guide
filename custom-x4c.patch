@@ -1791,6 +1791,218 @@ new file mode 100644
 +  return v;
 +}
 +}
+diff --git a/tests/screens.cpp b/tests/screens.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/screens.cpp
+@@ -0,0 +1,188 @@
++#include <map>
++#include <memory>
++#include <algorithm>
++#include <functional>
++#include <variant>
++#include <string>
++#include <vector>
++#include <cstring>
++#include <cstdint>
++#include <cassert>
++#include <iostream>
++using std::string;
++using std::vector;
++using Blob=vector<uint8_t>;
++static std::map<string,Blob> disk;
++static int fault=0;
++static unsigned writes=0;
++struct HalFile{
++  string path;
++  size_t at=0;
++  operator bool()const{return !path.empty();}
++  bool safeClose(){path.clear();return true;}
++  size_t size(){return disk.at(path).size();}
++  size_t position(){return at;}
++  bool seek(size_t off){at=off;return true;}
++  int read(void* dst,size_t n){
++    auto& data=disk.at(path);n=std::min(n,data.size()-at);
++    if(n)std::memcpy(dst,data.data()+at,n);
++    if(n&&fault==2&&path.find(".tmp")!=string::npos)static_cast<uint8_t*>(dst)[0]^=1;
++    at+=n;return int(n);
++  }
++  size_t write(const void* src,size_t n){
++    auto p=static_cast<const uint8_t*>(src);
++    if(fault==1)return 0;
++    disk[path].assign(p,p+n);return n;
++  }
++  void flush(){}
++  unsigned modificationTime(){return 123;}
++  bool isDirectory(){return path=="/inkcards";}
++  HalFile openNextFile(){return at++?HalFile{}:HalFile{"/inkcards/Test.deck"};}
++  void getName(char* s,size_t){std::strcpy(s,"Test.deck");}
++};
++struct StorageDouble {
++  bool ensureDirectoryExists(const char*){return true;}
++  bool exists(const char* p){return disk.count(p);}
++  HalFile open(const char* p){return {p};}
++  bool openFileForRead(const char*,string p,HalFile& f){if(!disk.count(p))return false;f={p};return true;}
++  bool openFileForWrite(const char*,string p,HalFile& f){++writes;f={p};disk[p].clear();return true;}
++  bool rename(const char* a,const char* b){if(fault==5)return false;disk[b]=disk.at(a);disk.erase(a);return true;}
++  bool replaceFile(const char* a,const char* b){
++    bool tmp=string(a).find(".tmp")!=string::npos;
++    if((tmp&&fault>=4)||(!tmp&&fault==3))return false;
++    disk[b]=disk.at(a);disk.erase(a);return true;
++  }
++  unsigned sdTotalBytes(){return 1000000;}
++} Storage;
++struct Power{unsigned level=90;unsigned getBatteryPercentage(){return level;}}powerManager;
++struct Display {bool dark=false;bool isInverted(){return dark;}void setInverted(bool b){dark=b;}}display;
++struct HalDisplay {enum {FULL_REFRESH};};
++struct Device{unsigned getFreeHeap(){return 34000;}}ESP;
++struct Settings{bool screenInverted=false;} SETTINGS;
++constexpr int SMALL_FONT_ID=1,UI_12_FONT_ID=2,ESP_RST_DEEPSLEEP=3;
++int esp_reset_reason(){return 0;}
++uint32_t esp_random(){return 71;}
++uint32_t nowMs=0;
++uint32_t millis(){return nowMs;}
++void enterDeepSleep(bool){}
++struct GfxRenderer{
++  enum Orientation{Portrait,LandscapeCounterClockwise};
++  Orientation orientation=Portrait;
++  void setOrientation(Orientation o){orientation=o;}
++  Orientation getOrientation(){return orientation;}
++  mutable bool taylorMarked=false;
++  mutable unsigned pixels=0,frames=0;
++  mutable string words;
++  int getScreenWidth()const{return orientation==Portrait?480:800;}
++  void drawLine(int,int,int,int,int=1,bool=true)const{}
++  void drawRect(int,int,int,int,int=1,bool=true)const{}
++  void fillRect(int,int,int,int,bool=true)const{}
++  void drawPixel(int x,int y,bool)const{
++    assert(x>=0&&x<getScreenWidth()&&y>=0&&y< (orientation==Portrait?800:480));++pixels;
++  }
++  int getTextWidth(int,const char* s)const{return int(strlen(s))*12;}
++  void drawText(int,int,int,const char* s,bool=true)const{words+=s;words+='\n';}
++  void drawCenteredText(int,int,const char* s,bool=true)const{words+=s;words+='\n';}
++  string truncatedText(int,const char* s,int)const{return s;}
++  vector<string> wrappedText(int,const char* s,int,int)const{return {s};}
++  void displayBuffer(int=1)const{++frames;}
++  void clearScreen()const{pixels=0;words.clear();taylorMarked=false;}
++  template<class T>bool drawBitmap(const T&,int,int,int,int)const{return true;}
++};
++struct MappedInputManager{
++  enum class Button{None,Confirm,Back,Left,Right,PageForward,PageBack};
++  Button key=Button::None;bool held=false;
++  bool wasReleased(Button b){return !held&&b==key;}
++  bool wasLongPressed(Button b,int){return held&&b==key;}
++};
++struct RenderLock{RenderLock()=default;template<class T>explicit RenderLock(T&){}};
++struct KeyboardResult{string text;};
++struct ActivityResult{bool isCancelled=false;std::variant<KeyboardResult> data;};
++struct KeyboardEntryActivity{template<class... A>explicit KeyboardEntryActivity(A&&...){}};
++struct Activity{
++  string name;
++  GfxRenderer& renderer;MappedInputManager& mappedInput;
++  Activity(const char* s,GfxRenderer& r,MappedInputManager& m):name(s),renderer(r),mappedInput(m){}
++  virtual ~Activity()=default;
++  virtual void onEnter(){}virtual void onExit(){}virtual void prepareForSleep(){}
++  virtual void loop(){}virtual bool preventAutoSleep(){return false;}
++  virtual bool isHomeActivity()const{return false;}
++  virtual void render(RenderLock&&){}
++  void requestUpdate(){}void finish(){}
++  template<class T>void startActivityForResult(std::unique_ptr<KeyboardEntryActivity>,T fn){fn(ActivityResult{false,KeyboardResult{"Sample"}});}
++};
++struct Manager{
++  string next;
++  void goToFileBrowser(string){next="Browse";}void goToLibrary(){next="Library";}
++  void goToSettings(){next="Settings";}void goToFileTransfer(){next="Transfer";}
++  void goToReader(string){next="Reader";}void goHome(){next="Home";}
++  void pushActivity(std::unique_ptr<Activity> a){next=a->name;}
++}activityManager;
++struct RecentBook{string path,title,author,coverBmpPath;};
++struct Recents{vector<RecentBook> getBooks(){return {{"/Books/A.epub","Title","Author",""}};}} RECENT_BOOKS;
++struct UITheme{static string getCoverThumbPath(string,int){return "";}};
++struct Epub{Epub(string,string){}string getThumbBmpPath(int){return "";}void generateThumbBmpFromSource(int){}};
++template<class T,class... A>auto makeUniqueNoThrow(A&&... args){return std::make_unique<T>(std::forward<A>(args)...);}
++int loadBookProgress(string){return 43;}
++enum class BmpReaderError{Ok};
++struct Bitmap{explicit Bitmap(HalFile&){}BmpReaderError parseHeaders(){return BmpReaderError::Ok;}};
++namespace library {
++struct BuildStats{};struct ClixRecord{};
++const char* libraryIndexPath(){return "/index";}
++bool isLibraryIndexDirty(){return false;}
++bool buildLibraryIndex(const char*,BuildStats&,bool){return true;}
++struct LibraryIndexFile{
++  bool open(const char*){return true;}int bookCount(){return 1;}
++  bool readRecord(int,ClixRecord&){return true;}
++  bool readPath(ClixRecord&,string& s){s="/Books/A.epub";return true;}
++  bool readAuthor(ClixRecord&,string& s){s="Author";return true;}
++  bool readTitle(ClixRecord&,string& s){s="Title";return true;}
++  bool readName(ClixRecord&,string&){return true;}
++};
++}
++#include "../src/taylor/Home.h"
++#include "../src/taylor/Library.h"
++#include "../src/taylor/Cards.h"
++#include "../src/taylor/Games.h"
++int main(){
++  using namespace taylor;
++  using B=MappedInputManager::Button;
++  GfxRenderer g;MappedInputManager m;
++  auto key=[&](Activity& a,B k,bool held=false){m.key=k;m.held=held;a.loop();m.key=B::None;m.held=false;a.render(RenderLock{});};
++  auto check=[&](const string& s){if(g.words.find(s)==string::npos){std::cerr<<"Missing "<<s<<" in "<<g.words;std::abort();}};
++  disk["/screensavers/home_art.bin"].resize(7952);
++  disk["/screensavers/light/home_art.bin"].resize(7952);
++  disk["/Books/A.epub"]={42};
++  disk["/index"]={1};
++  splash(g);assert(g.frames==1&&g.pixels==224*284&&g.taylorMarked);
++  for(int i=1;i<=12;++i){disk["/screensavers/slot"+std::to_string(i)+".bin"].resize(48000);
++    assert(sleepPlate(g,i)&&g.pixels==800*480);}
++  HomeActivity h(g,m);h.onEnter();h.render(RenderLock{});
++  check("RESUME");check("43%");check("ALL-TIME");assert(g.pixels==224*284);
++  key(h,B::Confirm,true);check("QUICK COMMANDS");key(h,B::Back);
++  for(auto dest:{"Browse","Library","Transfer","Settings","InkCards","Games"}){
++    key(h,B::Right);key(h,B::Confirm);assert(activityManager.next==dest);
++  }
++  for(int f=1;f<=5;++f){
++    int v=10;assert(save("test",v));fault=f;v=80;assert(!save("test",v));fault=0;assert(get("test",v)&&v==10);
++  }
++  powerManager.level=9;auto count=writes;
++  assert(!save("test",count)&&!appendText("/notes/inbox_notes.txt","blocked")&&writes==count);
++  powerManager.level=90;
++  assert(appendText("/notes/inbox_notes.txt","one")&&appendText("/notes/inbox_notes.txt","two"));
++  disk.erase("/notes/inbox_notes.txt");assert(textFile("/notes/inbox_notes.txt")=="one\n");
++  LibraryListActivity l(g,m);l.onEnter();l.render(RenderLock{});check("RECENT (1)");
++  key(l,B::Confirm,true);key(l,B::Confirm);check("RECENT (0)");
++  key(l,B::Left);check("READ (1)");key(l,B::Confirm,true);key(l,B::Confirm);
++  key(l,B::Right);key(l,B::Confirm,true);key(l,B::Confirm);
++  assert(stats().booksFinished==1&&disk.at("/Books/A.epub")[0]==42);
++  assert(putText("/inkcards/Test.deck","Q1\tA1\tH1\nQ2\tA2\tH2\n"));
++  InkCardsActivity cards(g,m);cards.onEnter();key(cards,B::Confirm);check("2 due");
++  key(cards,B::Confirm);check("Q1");key(cards,B::Right);check("H1");key(cards,B::Confirm);check("Good");
++  key(cards,B::Confirm);check("Q2");key(cards,B::Left,true);check("Q1");
++  for(int i=0;i<17;++i){
++    GamesActivity a(g,m,i);a.onEnter();a.render(RenderLock{});assert(g.taylorMarked&&!g.words.empty());
++    key(a,B::Right);key(a,B::Confirm);key(a,B::Back);a.onExit();
++  }
++  std::cout<<"Screen paths, SD fault injection, all game and tool entries passed\n";
++}
+diff --git a/tests/screens.py b/tests/screens.py
+new file mode 100644
+--- /dev/null
++++ b/tests/screens.py
+@@ -0,0 +1,14 @@
++"""Build the actual Taylor activities against in-memory buttons, display and card."""
++from pathlib import Path
++import tempfile,subprocess,re
++with tempfile.TemporaryDirectory() as td:
++    base=Path(td)
++    for f in Path('src/taylor').glob('*.h'):
++        for header in re.findall(r'^#include [<"]([^">]+)[">]',f.read_text(),re.M):
++            if header.endswith('.h') and not header.startswith('..') and not (f.parent/header).exists() and header!='sys/time.h':
++                stub=base/header
++                stub.parent.mkdir(parents=True,exist_ok=True)
++                stub.touch()
++    exe=base/'screens'
++    subprocess.run(['g++','-std=c++17','-g','-Wall','-Wextra','-Werror','-Wshadow','-Wsign-compare','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+td,'tests/screens.cpp','-o',str(exe)],check=True)
++    subprocess.run([str(exe)],check=True)
 diff --git a/tests/taylor.cpp b/tests/taylor.cpp
 new file mode 100644
 --- /dev/null

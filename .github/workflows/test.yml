@@ -24,6 +24,7 @@ jobs:
           git apply ../custom-x4c.patch
           g++ -std=c++17 -Wall -Wextra -Wshadow -Wsign-compare -Werror -fconstexpr-ops-limit=80000000 tests/taylor.cpp -o /tmp/taylor-test
           /tmp/taylor-test
+          python3 tests/screens.py
           echo 'Native C++17 tests passed' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@v5
         with:
