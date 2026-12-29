@@ -1,0 +1,47 @@
+name: Taylor X4 Classic
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: crosspoint-reader/crosspoint-reader
+          ref: a7821a29aa61677a0a768dd84dfc60a0404b74ff
+          path: upstream
+          persist-credentials: false
+      - name: Check patch and run host tests
+        working-directory: upstream
+        run: |
+          set -eu
+          git apply --check --whitespace=error ../custom-x4c.patch
+          git apply ../custom-x4c.patch
+          g++ -std=c++17 -Wall -Wextra -Wshadow -Wsign-compare -Werror -fconstexpr-ops-limit=80000000 tests/taylor.cpp -o /tmp/taylor-test
+          /tmp/taylor-test
+          echo 'Native C++17 tests passed' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build dependencies
+        working-directory: upstream
+        run: |
+          git submodule update --init --recursive --depth 1
+          python -m pip install 'pioarduino==6.1.19' littlefs-python fatfs-ng pyyaml rich-click zopfli intelhex rich 'urllib3<2' cryptography certifi ecdsa bitstring 'reedsolo>=1.5.3,<1.8' esp-idf-size esp-coredump
+      - name: Compile X4 Classic
+        working-directory: upstream
+        run: |
+          set -o pipefail
+          pio run -e x4c 2>&1 | tee build.log
+          if grep -E '\[-W(shadow|sign-compare)\]' build.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x4c-log
+          path: upstream/build.log
+          if-no-files-found: ignore

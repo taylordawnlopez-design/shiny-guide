@@ -1,0 +1,948 @@
+diff --git a/lib/games_core/Sudoku.h b/lib/games_core/Sudoku.h
+new file mode 100644
+--- /dev/null
++++ b/lib/games_core/Sudoku.h
+@@ -0,0 +1,82 @@
++#pragma once
++#include <stdint.h>
++
++namespace taylor {
++class Sudoku {
++    struct Move { uint8_t cell, digit; uint16_t notes; };
++    Move history[64]{};
++    unsigned count = 0;
++    uint8_t solution[81]{};
++    static constexpr unsigned solve(uint8_t* board, uint8_t* first, unsigned limit) {
++        unsigned best=81, mask=0, smallest=10;
++        for (unsigned i=0;i<81;++i) {
++            if (board[i]) continue;
++            unsigned possible=0, n=0;
++            for (unsigned d=1;d<=9;++d) {
++                if (allowed(board,i,d)) {possible|=1u<<d; ++n;}
++            }
++            if (!n) return 0;
++            if (n<smallest) {smallest=n; best=i; mask=possible;}
++        }
++        if (best==81) {
++            for (unsigned i=0;i<81;++i) first[i]=board[i];
++            return 1;
++        }
++        unsigned found=0;
++        for (unsigned d=1;d<=9 && found<limit;++d) {
++            if (!(mask&(1u<<d))) continue;
++            board[best]=uint8_t(d);
++            found+=solve(board,first,limit-found);
++            board[best]=0;
++        }
++        return found;
++    }
++public:
++    uint8_t grid[81]{}, clues[81]{};
++    uint16_t marks[81]{};
++    static constexpr bool allowed(const uint8_t* board,unsigned i,unsigned d) {
++        if (i>=81 || !d || d>9) return false;
++        for (unsigned k=0;k<9;++k) {
++            unsigned r=i/9*9+k, c=i%9+9*k, b=i/27*27+i%9/3*3+k/3*9+k%3;
++            if ((r!=i && board[r]==d)||(c!=i && board[c]==d)||(b!=i && board[b]==d)) return false;
++        }
++        return true;
++    }
++    constexpr bool start(const char* puzzle) {
++        uint8_t board[81]{}, answer[81]{};
++        if (!puzzle) return false;
++        for (unsigned i=0;i<81;++i) {
++            if (puzzle[i]<'0'||puzzle[i]>'9') return false;
++            board[i]=uint8_t(puzzle[i]-'0');
++            if (board[i]&&!allowed(board,i,board[i])) return false;
++        }
++        if (puzzle[81] || solve(board,answer,2)!=1) return false;
++        for (unsigned i=0;i<81;++i) {
++            grid[i]=clues[i]=board[i]; marks[i]=0; solution[i]=answer[i];
++        }
++        count=0;
++        return true;
++    }
++    constexpr bool enter(unsigned i,unsigned d,bool pencil=false) {
++        if (i>=81 || d>9 || clues[i] || (pencil && (!d||grid[i]))) return false;
++        if (!pencil && d && !allowed(grid,i,d)) return false;
++        if (count==64u) {
++            for (unsigned k=1;k<count;++k) history[k-1]=history[k];
++            --count;
++        }
++        history[count++]={uint8_t(i),grid[i],marks[i]};
++        if (pencil) marks[i]^=uint16_t(1u<<d);
++        else {grid[i]=uint8_t(d); marks[i]=0;}
++        return true;
++    }
++    constexpr bool undo() {
++        if (!count) return false;
++        auto m=history[--count]; grid[m.cell]=m.digit; marks[m.cell]=m.notes; return true;
++    }
++    constexpr bool hint(unsigned i) {return i<81 && solution[i] && enter(i,solution[i]);}
++    constexpr bool finished() const {
++        for (unsigned i=0;i<81;++i) if (!grid[i] || grid[i]!=solution[i]) return false;
++        return true;
++    }
++};
++}
+diff --git a/lib/inkcards_core/Core.h b/lib/inkcards_core/Core.h
+new file mode 100644
+--- /dev/null
++++ b/lib/inkcards_core/Core.h
+@@ -0,0 +1,114 @@
++#pragma once
++#include <stdint.h>
++#include <stddef.h>
++namespace inkcards {
++struct ByteReader {
++    virtual ~ByteReader()=default;
++    virtual uint32_t size() const=0;
++    virtual uint32_t position() const=0;
++    virtual size_t read(void*,size_t)=0;
++    virtual bool seek(uint32_t)=0;
++};
++struct ByteWriter {
++    virtual ~ByteWriter()=default;
++    virtual size_t write(const void*,size_t)=0;
++};
++inline constexpr uint32_t crc32(const uint8_t* p,size_t n) {
++    uint32_t v=~0u;
++    while (n--) {
++        v^=*p++;
++        for (unsigned b=0;b<8;++b) v=(v>>1)^((v&1u)?0xedb88320u:0u);
++    }
++    return ~v;
++}
++struct BookLedger {
++    enum : uint8_t { kBookFlagFinished=1, kBookFlagCountedFinished=2 };
++    uint8_t flags=0;
++    static constexpr uint32_t computeBookHash(const char* path,const char* title) {
++        uint32_t h=2166136261u;
++        for (const char* s=path;*s;++s) h=(h^uint8_t(*s))*16777619u;
++        h*=16777619u;
++        for (const char* s=title;*s;++s) h=(h^uint8_t(*s))*16777619u;
++        return h;
++    }
++    constexpr void finish(uint32_t& total) {
++        if (!(flags&kBookFlagCountedFinished) && total!=UINT32_MAX) ++total;
++        flags|=kBookFlagFinished|kBookFlagCountedFinished;
++    }
++    constexpr void markUnread() {flags&=uint8_t(~kBookFlagFinished);}
++};
++inline constexpr uint32_t get32(const uint8_t* p) {
++    return p[0]|(uint32_t(p[1])<<8)|(uint32_t(p[2])<<16)|(uint32_t(p[3])<<24);
++}
++inline constexpr void put32(uint8_t* p,uint32_t v) {
++    for(unsigned j=0;j<4;++j) p[j]=uint8_t(v>>(8*j));
++}
++struct ReadingStats {
++    uint32_t lastKnownEpochDay=0,streakDays=0,bestStreakDays=0,totalPages=0,totalMins=0,booksFinished=0;
++    uint16_t minsPerDay30[30]{};
++    constexpr uint32_t resolveEffectiveDay(uint32_t day) const {
++        return day>lastKnownEpochDay?day:lastKnownEpochDay;
++    }
++    constexpr void rolloverToDay(uint32_t day) {
++        if(day<=lastKnownEpochDay) return;
++        unsigned delta=day-lastKnownEpochDay;
++        if(delta>1 || !minsPerDay30[lastKnownEpochDay%30]) streakDays=0;
++        for(unsigned j=0;j<delta && j<30;++j) minsPerDay30[(day-j)%30]=0;
++        lastKnownEpochDay=day;
++    }
++    constexpr void record(uint32_t minutes) {
++        if(!minutes) return;
++        auto& slot=minsPerDay30[lastKnownEpochDay%30];
++        if(!slot && streakDays<UINT32_MAX) ++streakDays;
++        if(streakDays>bestStreakDays) bestStreakDays=streakDays;
++        slot=minutes>65535u-slot?65535u:uint16_t(slot+minutes);
++        totalMins=minutes>UINT32_MAX-totalMins?UINT32_MAX:totalMins+minutes;
++    }
++    constexpr bool encode(uint8_t* p,size_t n) const {
++        if(!p||n!=320) return false;
++        for(size_t j=0;j<n;++j) p[j]=0;
++        put32(p,0x54534452); put32(p+4,3);
++        put32(p+8,lastKnownEpochDay); put32(p+12,streakDays); put32(p+16,bestStreakDays);
++        put32(p+20,totalPages); put32(p+24,totalMins); put32(p+28,booksFinished);
++        for(unsigned j=0;j<30;++j) {
++            p[32+j*2]=uint8_t(minsPerDay30[j]); p[33+j*2]=uint8_t(minsPerDay30[j]>>8);
++        }
++        put32(p+n-4,crc32(p,n-4)); return true;
++    }
++    constexpr bool decode(const uint8_t* p,size_t n) {
++        if(!p || (n!=128 && n!=256 && n!=320)) return false;
++        if(get32(p)!=0x54534452 || get32(p+4)!=(n==128?1u:n==256?2u:3u)
++            || get32(p+n-4)!=crc32(p,n-4)) return false;
++        lastKnownEpochDay=get32(p+8); streakDays=get32(p+12); bestStreakDays=get32(p+16);
++        totalPages=get32(p+20); totalMins=get32(p+24); booksFinished=get32(p+28);
++        for(unsigned j=0;j<30;++j) minsPerDay30[j]=uint16_t(p[32+j*2]|(p[33+j*2]<<8));
++        return true;
++    }
++};
++struct StudyEngine {
++    unsigned repetitions=0, interval=0,ease=250;
++    constexpr bool review(unsigned q) {
++        if(q>5) return false;
++        if(q<3) {repetitions=0;interval=1;}
++        else {
++            interval=!repetitions?1:repetitions==1?6:unsigned((uint64_t(interval)*ease+50)/100);
++            if(interval>36500) interval=36500;
++            ++repetitions;
++        }
++        int x=5-int(q), next=int(ease)+10-x*(8+2*x);
++        ease=next<130?130u:next>1000?1000u:unsigned(next);
++        return true;
++    }
++};
++inline constexpr bool dayTheme(unsigned hour) {return hour>=6 && hour<18;}
++template<class Store>
++constexpr bool commit(Store& store,unsigned battery,const uint8_t* bytes,size_t n) {
++    if(battery<10u || !bytes || !n || !store.writeTemp(bytes,n)) return false;
++    if(!store.verifyTemp(n,crc32(bytes,n))) return false;
++    const bool rotate=store.primaryValid();
++    if(rotate && !store.backup()) return false;
++    if(store.replace()) return true;
++    if(rotate) store.restore();
++    return false;
++}
++}
+diff --git a/lib/inkcards_core/Review.h b/lib/inkcards_core/Review.h
+new file mode 100644
+--- /dev/null
++++ b/lib/inkcards_core/Review.h
+@@ -0,0 +1,104 @@
++#pragma once
++#include "Timeline.h"
++namespace inkcards {
++struct Flashcard {
++    const char* question;
++    const char* answer;
++    const char* hint;
++    Card memory{};
++    bool starred=false;
++};
++class Review {
++    Flashcard* deck;
++    unsigned count;
++    unsigned current;
++    unsigned previous;
++    Card saved{};
++    bool showingAnswer=false, showingHint=false;
++    constexpr void select(unsigned i) {
++        current=i;
++        showingAnswer=false;
++        showingHint=false;
++    }
++public:
++    constexpr Review(Flashcard* cards,unsigned n)
++        :deck(cards),count(cards?n:0),current(count),previous(count){}
++    constexpr unsigned dueCount(uint64_t now) const {
++        unsigned n=0;
++        for(unsigned i=0;i<count;++i) if(deck[i].memory.due(now)) ++n;
++        return n;
++    }
++    constexpr bool next(uint64_t now) {
++        unsigned best=count;
++        for(unsigned i=0;i<count;++i) {
++            const auto& card=deck[i].memory;
++            if(!card.due(now)) continue;
++            if(best==count || (card.dueMinute && (!deck[best].memory.dueMinute ||
++                card.dueMinute<deck[best].memory.dueMinute))) best=i;
++        }
++        select(best);
++        return best<count;
++    }
++    constexpr const char* face() const {
++        if(current==count) return nullptr;
++        return showingAnswer?deck[current].answer:deck[current].question;
++    }
++    constexpr const char* hint() {
++        if(current==count || showingAnswer) return nullptr;
++        showingHint=true;
++        return deck[current].hint;
++    }
++    constexpr bool usedHint() const {return showingHint;}
++    constexpr void reveal() {showingAnswer=current<count;}
++    constexpr void star() {if(current<count) deck[current].starred=!deck[current].starred;}
++    constexpr unsigned preview(Rating choice) const {
++        return showingAnswer?deck[current].memory.preview(choice):0;
++    }
++    constexpr bool grade(Rating choice,uint64_t now) {
++        if(!showingAnswer || current==count || !now) return false;
++        saved=deck[current].memory;
++        previous=current;
++        deck[current].memory.rate(choice,now);
++        next(now);
++        return true;
++    }
++    constexpr bool undo() {
++        if(previous==count) return false;
++        deck[previous].memory=saved;
++        select(previous);
++        previous=count;
++        return true;
++    }
++};
++enum class View { Today, Due, All };
++struct Entry {
++    Note time{};
++    const char* text=nullptr;
++    constexpr bool visible(View filter,NoteTime now) const {
++        if(!text || !*text) return false;
++        return filter==View::All || (filter==View::Today?time.today(now):time.due(now));
++    }
++    constexpr bool schedule(NoteTime when) {
++        if(!when.valid()) return false;
++        time.review=when;
++        return true;
++    }
++    constexpr void complete(){time.review={};}
++};
++inline constexpr unsigned listNotes(const Entry* entries,unsigned n,View filter,
++                                    NoteTime now,unsigned* rows,unsigned capacity) {
++    if(!entries || !rows || !capacity) return 0;
++    unsigned used=0;
++    for(unsigned i=0;i<n;++i) {
++        if(!entries[i].visible(filter,now)) continue;
++        unsigned pos=used;
++        while(pos && entries[i].time.before(entries[rows[pos-1]].time)) {
++            if(pos<capacity) rows[pos]=rows[pos-1];
++            --pos;
++        }
++        if(pos<capacity) rows[pos]=i;
++        if(used<capacity) ++used;
++    }
++    return used;
++}
++}
+diff --git a/lib/inkcards_core/Timeline.h b/lib/inkcards_core/Timeline.h
+new file mode 100644
+--- /dev/null
++++ b/lib/inkcards_core/Timeline.h
+@@ -0,0 +1,43 @@
++#pragma once
++#include "Core.h"
++namespace inkcards {
++enum class Rating { Again, Hard, Good, Easy };
++struct Card {
++    StudyEngine study{};
++    uint64_t dueMinute=0;
++    constexpr bool due(uint64_t now) const { return now>=dueMinute; }
++    constexpr unsigned preview(Rating rating) const {
++        Card copy=*this;
++        return copy.rate(rating,0);
++    }
++    constexpr unsigned rate(Rating rating,uint64_t now) {
++        const unsigned q=rating==Rating::Again?1:rating==Rating::Hard?3:rating==Rating::Good?4:5;
++        const unsigned previous=study.interval;
++        study.review(q);
++        unsigned minutes=10;
++        if(rating!=Rating::Again) {
++            unsigned days=study.interval;
++            if(rating==Rating::Hard) days=previous?previous+previous/5:0;
++            if(rating==Rating::Easy) days+=days/3+2;
++            study.interval=days>36500?36500:days;
++            minutes=study.interval?study.interval*1440:60;
++            if(!study.interval) study.repetitions=0;
++        }
++        dueMinute=now>UINT64_MAX-minutes?UINT64_MAX:now+minutes;
++        return minutes;
++    }
++};
++struct NoteTime {
++    uint32_t epochDay=0;
++    uint16_t minute=0;
++    constexpr bool valid() const { return epochDay!=0 && minute<1440; }
++    constexpr uint64_t key() const {return valid()?uint64_t(epochDay)*1440+minute:0;}
++};
++struct Note {
++    NoteTime created{}, review{};
++    uint32_t bookHash=0, page=0;
++    constexpr bool due(NoteTime now) const {return review.valid() && now.key()>=review.key();}
++    constexpr bool today(NoteTime now) const {return now.valid() && created.valid() && created.epochDay==now.epochDay;}
++    constexpr bool before(const Note& other) const {return created.key()>other.created.key();}
++};
++}
+diff --git a/src/activities/home/TaylorArt.h b/src/activities/home/TaylorArt.h
+new file mode 100644
+--- /dev/null
++++ b/src/activities/home/TaylorArt.h
+@@ -0,0 +1,50 @@
++#pragma once
++#include <HalDisplay.h>
++#include <HalStorage.h>
++#include <HalPowerManager.h>
++#include <GfxRenderer.h>
++#include <ctime>
++#include "fontIds.h"
++
++namespace taylor {
++inline bool night() {
++  time_t now=time(nullptr);
++  tm stamp{};
++  return !localtime_r(&now,&stamp) || stamp.tm_year<120 || stamp.tm_hour<6 || stamp.tm_hour>=18;
++}
++inline bool drawArt(GfxRenderer& gfx,int left,int top,bool dark) {
++  HalFile art;
++  const char* path=dark?"/screensavers/home_art.bin":"/screensavers/light/home_art.bin";
++  if(!Storage.openFileForRead("Taylor",path,art)) return false;
++  bool ok=art.size()==7952;
++  uint8_t row[28]{};
++  for(int y=0;ok && y<284;++y) {
++    ok=art.read(row,sizeof(row))==int(sizeof(row));
++    if(ok) for(int x=0;x<224;++x) {
++      const bool ink=(row[x/8]&(128u>>(x%8)))!=0;
++      gfx.drawPixel(left+x,top+y,ink!=dark);
++    }
++  }
++  return art.safeClose() && ok;
++}
++inline void splash(GfxRenderer& gfx) {
++  const bool dark=night();
++  display.setInverted(dark);
++  int mid=gfx.getScreenWidth()/2, center=gfx.getScreenHeight()/2;
++  gfx.clearScreen();
++  if(!drawArt(gfx,mid-112,center-185,dark)) {
++    gfx.clearScreen();
++    for(int i=-1;i<=1;++i) {
++      gfx.drawLine(mid-72,center-43+i,mid+72,center-43+i);
++      gfx.drawLine(mid+i,center-115,mid+i,center+29);
++    }
++    gfx.drawLine(mid-36,center-79,mid+36,center-7);
++    gfx.drawLine(mid-36,center-7,mid+36,center-79);
++  }
++  gfx.drawCenteredText(UI_12_FONT_ID,center+135,"Taylor.v1.0");
++  gfx.drawLine(mid-114,center+192,mid+114,center+192);
++  gfx.drawCenteredText(SMALL_FONT_ID,center+213,
++      powerManager.getBatteryPercentage()<=15u?"Please charge your reader":"Hold Select on Home for tools");
++  gfx.displayBuffer(HalDisplay::FULL_REFRESH);
++}
++}
+diff --git a/src/activities/home/TaylorSave.h b/src/activities/home/TaylorSave.h
+new file mode 100644
+--- /dev/null
++++ b/src/activities/home/TaylorSave.h
+@@ -0,0 +1,49 @@
++#pragma once
++#include <HalStorage.h>
++#include <HalPowerManager.h>
++#include <cstdio>
++#include <cstring>
++#include "../../../lib/inkcards_core/Review.h"
++
++namespace taylor {
++
++template<class T> class Save {
++  static_assert(std::is_trivially_copyable_v<T>);
++  std::string path;
++  bool readRecord(const std::string& fileName, T& out) {
++    HalFile file;
++    if (!Storage.openFileForRead("Taylor",fileName,file)) return false;
++    uint32_t sum=0;
++    const bool ok=file.size()==sizeof(T)+sizeof(sum) &&
++      file.read(&out,sizeof(T))==int(sizeof(T)) &&
++      file.read(&sum,sizeof(sum))==int(sizeof(sum));
++    return file.safeClose() && ok && sum==inkcards::crc32(reinterpret_cast<const uint8_t*>(&out),sizeof(T));
++  }
++public:
++  explicit Save(const char* name):path(std::string("/.taylor/")+name){}
++  bool load(T& item) {
++    T scratch{};
++    if (!readRecord(path,scratch) && !readRecord(path+".bak",scratch)) return false;
++    item=scratch;
++    return true;
++  }
++  bool store(const T& item) {
++    if (powerManager.getBatteryPercentage()<10u || !Storage.ensureDirectoryExists("/.taylor")) return false;
++    auto tmp=path+".tmp", bak=path+".bak";
++    HalFile file;
++    if (!Storage.openFileForWrite("Taylor",tmp,file)) return false;
++    const auto sum=inkcards::crc32(reinterpret_cast<const uint8_t*>(&item),sizeof(T));
++    const bool ok=file.write(&item,sizeof(T))==sizeof(T) && file.write(&sum,sizeof(sum))==sizeof(sum);
++    file.flush();
++    if (!file.safeClose() || !ok) return false;
++    T scratch{};
++    if (!readRecord(tmp,scratch) || std::memcmp(&scratch,&item,sizeof(T))) return false;
++    const bool rotate=readRecord(path,scratch);
++    if (!rotate && Storage.exists(path.c_str()) && !readRecord(bak,scratch)) return false;
++    if (rotate && !Storage.replaceFile(path.c_str(),bak.c_str())) return false;
++    if (Storage.replaceFile(tmp.c_str(),path.c_str())) return true;
++    if (rotate) Storage.rename(bak.c_str(),path.c_str());
++    return false;
++  }
++};
++}
+diff --git a/src/activities/home/TaylorTools.h b/src/activities/home/TaylorTools.h
+new file mode 100644
+--- /dev/null
++++ b/src/activities/home/TaylorTools.h
+@@ -0,0 +1,296 @@
++#pragma once
++#include "activities/Activity.h"
++#include "activities/util/KeyboardEntryActivity.h"
++#include "fontIds.h"
++#include "TaylorSave.h"
++#include "../../../lib/games_core/Sudoku.h"
++#include <ctime>
++
++namespace taylor {
++class Tools final : public Activity {
++  using Button=MappedInputManager::Button;
++  using Rating=inkcards::Rating;
++  enum class Screen { Menu, Board, Picker, Study, Journal };
++  Screen screen=Screen::Menu;
++  struct Puzzle { uint8_t id=0, values[81]{}; uint16_t marks[81]{}; };
++  struct Record {
++    char front[97]{}, back[97]{};
++    inkcards::Card card{};
++    int64_t created=0, due=0;
++    uint8_t starred=0;
++  };
++  Sudoku board;
++  Puzzle puzzle;
++  Record records[24]{};
++  unsigned used=0, pos=0, menu=0, digit=1, filter=0, selected=0, rating=2;
++  int active=-1, prior=-1;
++  inkcards::Card undoCard{};
++  bool pencil=false, revealed=false, loaded=false, dirty=false;
++  const char* message="";
++  std::string draft;
++  time_t now=0;
++  tm local{};
++  bool valid=false;
++  static constexpr int font=UI_12_FONT_ID;
++  void clockTick() {
++    now=time(nullptr);
++    valid=localtime_r(&now,&local) && local.tm_year>=120;
++  }
++  static std::string nameOf(unsigned i) {return "entry"+std::to_string(i)+".bin";}
++  bool saveEntry(unsigned i) {
++    return Save<Record>(nameOf(i).c_str()).store(records[i]);
++  }
++  void beginBoard() {
++    static constexpr const char* puzzles[]={
++      "530070000600195000098000060800060003400803001700020006060000280000419005000080079",
++      "003020600900305001001806400008102900700000008006708200002609500800203009005010300",
++      "200080300060070084030500209000105408000000000402706000301007040720040060004010003"};
++    puzzle.id%=3;
++
++    if (!board.start(puzzles[puzzle.id])) {message="Puzzle unavailable"; return;}
++    for(unsigned i=0;i<81;++i) if(!board.clues[i]) {
++      board.grid[i]=puzzle.values[i]<=9?puzzle.values[i]:0;
++      board.marks[i]=puzzle.marks[i];
++    }
++    pos=0;
++    while(pos<80 && board.clues[pos]) ++pos;
++  }
++  bool saveBoard() {
++    if(!dirty) return true;
++    std::memcpy(puzzle.values,board.grid,81);
++    std::memcpy(puzzle.marks,board.marks,sizeof(puzzle.marks));
++    if(!Save<Puzzle>("sudoku.bin").store(puzzle)) {message="Could not save. Charge or check SD.";return false;}
++    dirty=false;
++    return true;
++  }
++  unsigned dueCount() const {
++    unsigned n=0;
++    for(unsigned i=0;i<used;++i) if(records[i].back[0] && records[i].card.due(now/60)) ++n;
++    return n;
++  }
++  void nextCard() {
++    active=-1; revealed=false; rating=2;
++    for(unsigned i=0;i<used;++i) {
++      auto& r=records[i];
++      if(!r.back[0] || !r.card.due(now/60)) continue;
++      if(active<0 || (r.card.dueMinute && (!records[active].card.dueMinute ||
++          r.card.dueMinute<records[active].card.dueMinute))) active=int(i);
++    }
++  }
++  void input(bool answer=false) {
++    if(used>=24) {message="Notebook full";return;}
++    bool card=screen==Screen::Study;
++    startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer,mappedInput,
++      card?(answer?"Answer":"Question"):"Note","",96),[this,card,answer](const ActivityResult& result){
++        auto* typed=std::get_if<KeyboardResult>(&result.data);
++        if(result.isCancelled || !typed || typed->text.empty()) return;
++        if(typed->text.size()>96) {message="Shorten to 96 bytes";requestUpdate();return;}
++        if(card && !answer) {draft=typed->text;input(true);return;}
++        auto& entry=records[used];
++        entry=Record{};
++        std::strcpy(entry.front,card?draft.c_str():typed->text.c_str());
++        if(card) std::strcpy(entry.back,typed->text.c_str());
++        clockTick();
++        entry.created=valid?now:0;
++        if(saveEntry(used)) {
++          ++used; selected=0; filter=0;
++          if(card) nextCard();
++          message="Saved";
++        } else message="Save failed. Check battery and SD.";
++        requestUpdate();
++      });
++  }
++  int noteAt(unsigned index) const {
++    for(unsigned i=used;i>0;--i) {
++      const auto& r=records[i-1];
++      if(r.back[0]) continue;
++      if(filter==1) {
++        tm stamp{}; time_t then=r.created;
++        if(!valid || !then || !localtime_r(&then,&stamp) ||
++           stamp.tm_year!=local.tm_year || stamp.tm_yday!=local.tm_yday) continue;
++      }
++      if(filter==2 && (!valid || !r.due || r.due>now)) continue;
++      if(!index--) return int(i-1);
++    }
++    return -1;
++  }
++  void line(int y,const std::string& text,bool focus=false) const {
++    if(focus) renderer.fillRect(20,y-4,440,42);
++    renderer.drawCenteredText(font,y,text.c_str(),!focus);
++  }
++  void paragraph(int y,const char* str) const {
++    std::string row;
++    for(const char* p=str;*p;) {
++      const char* begin=p++;
++      while((*p&0xc0)==0x80) ++p;
++      std::string next=row+std::string(begin,p);
++      if(renderer.getTextWidth(font,next.c_str())>424) {line(y,row); y+=37; row.clear();}
++      row.append(begin,p);
++    }
++    line(y,row);
++  }
++  void drawBoard() const {
++    line(72,board.finished()?"Solved! Select for next puzzle":pencil?"Pencil marks":"Sudoku");
++    for(int i=0;i<=9;++i) {
++      int x=24+i*48,y=142+i*48,w=i%3?1:3;
++      renderer.drawLine(x,142,x,574,w,true);renderer.drawLine(24,y,456,y,w,true);
++    }
++    for(unsigned i=0;i<81;++i) {
++      int x=24+int(i%9)*48,y=142+int(i/9)*48;
++      if(pos==i) renderer.fillRect(x+3,y+3,43,43);
++      if(board.grid[i]) {
++        char d[]={char('0'+board.grid[i]),0};
++        renderer.drawText(font,x+16,y+6,d,pos!=i);
++        if(!board.clues[i]) renderer.drawLine(x+14,y+39,x+33,y+39,pos!=i);
++      } else for(int k=0;k<9;++k) if(board.marks[i]&(2u<<k))
++        renderer.fillRect(x+8+13*(k%3),y+8+13*(k/3),6,6,pos!=i);
++    }
++    if(screen==Screen::Picker) {
++      const char* choices[]={"Erase","1","2","3","4","5","6","7","8","9","Pencil on/off","Undo","Hint"};
++      line(599,choices[digit],true); line(653,"Left / Right choose   Select applies");
++    } else {
++      line(598,"Side keys move rows   Left / Right move");
++      line(642,"Select to edit   Hold Select for undo");
++    }
++  }
++public:
++  Tools(GfxRenderer& displayRef,MappedInputManager& keys):Activity("Taylor",displayRef,keys){}
++  void onEnter() override {
++    Activity::onEnter();clockTick();
++    if(!loaded) {
++      Save<Puzzle>("sudoku.bin").load(puzzle); beginBoard();
++      while(used<24 && Save<Record>(nameOf(used).c_str()).load(records[used])) {
++        records[used].front[96]=records[used].back[96]=0;
++        ++used;
++      }
++      loaded=true;
++    }
++    requestUpdate();
++  }
++  void prepareForSleep() override {saveBoard();}
++  void loop() override {
++    const bool hold=mappedInput.wasLongPressed(Button::Confirm,650);
++    const bool ok=mappedInput.wasReleased(Button::Confirm);
++    const bool back=mappedInput.wasReleased(Button::Back);
++    int dx=int(mappedInput.wasReleased(Button::Right))-int(mappedInput.wasReleased(Button::Left));
++    int dy=int(mappedInput.wasReleased(Button::PageForward))-int(mappedInput.wasReleased(Button::PageBack));
++    if(!hold&&!ok&&!back&&!dx&&!dy) {
++      if(time(nullptr)/60!=now/60) {clockTick(); if(screen==Screen::Study && active<0) nextCard();requestUpdate();}
++      return;
++    }
++    clockTick();message="";
++    int step=dx?dx:dy;
++    if(back) {
++      if(screen==Screen::Menu) {finish();return;}
++      if(screen==Screen::Picker) screen=Screen::Board;
++      else if(saveBoard()) screen=Screen::Menu;
++    } else if(screen==Screen::Menu) {
++      menu=(int(menu)+step+3)%3;
++      if(ok) {
++        screen=menu==0?Screen::Board:menu==1?Screen::Study:Screen::Journal;
++        if(screen==Screen::Study) nextCard();
++      }
++    } else if(screen==Screen::Board) {
++      if(hold) {if(board.undo()) dirty=true;}
++      else if(ok && board.finished()) {
++        uint8_t id=(puzzle.id+1)%3;puzzle=Puzzle{};puzzle.id=id;beginBoard();dirty=true;
++      } else if(ok) {screen=Screen::Picker;digit=board.grid[pos]?0:1;}
++      else pos=(int(pos)+dx+9*dy+81)%81;
++    } else if(screen==Screen::Picker) {
++      digit=(int(digit)+step+13)%13;
++      if(ok) {
++        bool changed=false;
++        if(digit==10) pencil=!pencil;
++        else if(digit==11) changed=board.undo();
++        else if(digit==12) changed=board.hint(pos);
++        else changed=board.enter(pos,digit,pencil && digit!=0);
++        if(changed) dirty=true;
++        else if(digit!=10) message=board.clues[pos]?"Fixed clue":"Conflict or no change";
++        screen=Screen::Board;
++      }
++    } else if(screen==Screen::Study) {
++      if(hold) {input();return;}
++      if(dy<0 && prior>=0) {
++        auto previous=records[prior].card;records[prior].card=undoCard;
++        if(saveEntry(prior)) {active=prior;prior=-1;revealed=false;}
++        else {records[prior].card=previous;message="Undo could not be saved";}
++      } else if(active<0) {if(ok) {input();return;}}
++      else if(!revealed) {if(ok) revealed=true;}
++      else {
++        rating=(int(rating)+dx+4)%4;
++        if(ok && valid) {
++          auto old=records[active].card;
++          records[active].card.rate(Rating(rating),now/60);
++          if(saveEntry(active)) {prior=active;undoCard=old;nextCard();}
++          else {records[active].card=old;message="Review not saved";}
++        } else if(ok) message="Set date and time first";
++      }
++    } else {
++      if(hold) {
++        int i=noteAt(selected);
++        if(i>=0 && valid) {
++          auto old=records[i].due;
++          records[i].due=old?0:now+86400;
++          if(!saveEntry(unsigned(i))) {records[i].due=old;message="Change not saved";}
++          else selected=0;
++        } else message="Check the clock and select a note";
++      } else if(ok) {input();return;}
++      else if(dy) {filter=(int(filter)+dy+3)%3;selected=0;}
++      else if(dx<0 && selected) --selected;
++      else if(dx>0 && noteAt(selected+1)>=0) ++selected;
++    }
++    requestUpdate();
++  }
++  void render(RenderLock&&) override {
++    renderer.clearScreen();
++    line(14,"Taylor.v1.0");
++    renderer.drawLine(24,58,456,58);
++    if(screen==Screen::Menu) {
++      line(181,"Sudoku",menu==0);
++      line(254,"Flashcards   "+std::to_string(dueCount())+" due",menu==1);
++      line(327,"Notes",menu==2);
++      line(601,"Left / Right to choose");
++      line(650,"Select to open   Back for Home");
++    } else if(screen==Screen::Board || screen==Screen::Picker) drawBoard();
++    else if(screen==Screen::Study) {
++      line(86,"Flashcards   "+std::to_string(dueCount())+" due");
++      if(active<0) line(240,"All caught up");
++      else {
++        auto& r=records[active];
++        paragraph(152,r.front);
++        if(revealed) {
++          renderer.drawLine(50,347,430,347);
++          paragraph(366,r.back);
++          const char* labels[]={"Again","Hard","Good","Easy"};
++          unsigned minutes=r.card.preview(Rating(rating));
++          line(571,std::string(labels[rating])+"   "+std::to_string(minutes>=1440?minutes/1440:minutes)+
++              (minutes>=1440?" days":" min"),true);
++          line(619,"Left / Right rate   Select saves");
++        } else line(548,"Select to reveal");
++      }
++      line(670,"Hold Select to add   Page back undoes");
++    } else {
++      line(85,filter==0?"All notes":filter==1?"Today":"Due");
++      int i=noteAt(selected);
++      if(i<0) line(231,"No notes here");
++      else {
++        auto& r=records[i];tm stamp{};time_t then=r.created;
++        char date[40]="Undated";
++        if(then && localtime_r(&then,&stamp)) strftime(date,sizeof(date),"%Y-%m-%d   %H:%M",&stamp);
++        line(164,date);paragraph(232,r.front);
++        if(r.due) {
++          then=r.due;
++          if(localtime_r(&then,&stamp)) strftime(date,sizeof(date),"Review %Y-%m-%d %H:%M",&stamp);
++          line(471,date);
++        }
++      }
++      line(551,"Side keys filter   Left / Right browse");
++      line(598,"Select to write");
++      line(646,i>=0 && records[i].due?"Hold Select to clear review":"Hold Select to review in 24h");
++    }
++    line(717,message);
++    if(powerManager.getBatteryPercentage()<=15u) line(758,"Please charge your reader");
++    renderer.displayBuffer();
++  }
++};
++}
+diff --git a/tests/taylor.cpp b/tests/taylor.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/taylor.cpp
+@@ -0,0 +1,84 @@
++#include "../lib/inkcards_core/Review.h"
++#include "../lib/inkcards_core/Timeline.h"
++#include "../lib/inkcards_core/Core.h"
++#include "../lib/games_core/Sudoku.h"
++using namespace inkcards;
++#define CHECK(x) do { if(!(x)) return __LINE__; } while(false)
++struct Mock {
++    unsigned fail,live=1,bak=0,writes=0;
++    constexpr bool writeTemp(const uint8_t*,size_t){++writes;return fail!=1;}
++    constexpr bool verifyTemp(size_t,uint32_t){return fail!=2;}
++    constexpr bool primaryValid(){return live!=0;}
++    constexpr bool backup(){if(fail==3)return false;bak=live;live=0;return true;}
++    constexpr bool replace(){if(fail==4 || fail==5)return false;live=2;return true;}
++    constexpr void restore(){if(fail!=5)live=bak;}
++    constexpr unsigned read(){return live?live:bak;}
++};
++constexpr int tests(){
++    uint8_t data[320]{};
++    taylor::Sudoku game{};
++    CHECK(!dayTheme(5)&&dayTheme(6)&&dayTheme(17)&&!dayTheme(18));
++    ReadingStats s;
++    BookLedger book;
++    book.finish(s.booksFinished);book.markUnread();CHECK(book.flags==2);
++    book.finish(s.booksFinished);CHECK(s.booksFinished==1);
++    constexpr uint8_t digits[]={49,50,51,52,53,54,55,56,57};
++    CHECK(crc32(digits,9)==0xcbf43926u);
++    s.rolloverToDay(100);s.record(65534);s.record(10);
++    CHECK(s.minsPerDay30[10]==65535 && s.resolveEffectiveDay(0)==100);
++    s.rolloverToDay(101);s.record(10);CHECK(s.streakDays==2);
++    s.rolloverToDay(130);CHECK(!s.streakDays && s.minsPerDay30[11]==10 && !s.minsPerDay30[10]);
++    s.rolloverToDay(161);for(auto m:s.minsPerDay30) CHECK(!m);
++    s.record(30);CHECK(s.encode(data,320));
++    for(unsigned v=3;v;--v){
++        unsigned n=v==3?320:v*128;
++        put32(data+4,v);put32(data+n-4,crc32(data,n-4));
++        ReadingStats t;CHECK(t.decode(data,n)&&t.minsPerDay30[11]==30&&t.booksFinished==1);
++        data[n-1]^=1;CHECK(!t.decode(data,n));
++    }
++    StudyEngine deck;CHECK(deck.review(4)&&deck.interval==1);
++    CHECK(deck.review(4)&&deck.interval==6);CHECK(deck.review(5)&&deck.interval==15);
++    CHECK(deck.review(0)&&!deck.repetitions&&deck.interval==1);
++    for(unsigned f=0;f<=5;++f){
++        Mock m{f};CHECK(!commit(m,9,data,320)&&!m.writes);
++        CHECK(commit(m,10,data,320)==(f==0));CHECK(m.read()==(f?1u:2u));
++    }
++    CHECK(game.start("530070000600195000098000060800060003400803001700020006060000280000419005000080079"));
++    CHECK(!game.enter(0,0)&&!game.enter(2,5)&&!game.enter(81,1));
++    CHECK(game.enter(2,4,true)&&game.marks[2]==16);
++    CHECK(game.hint(2)&&game.grid[2]==4&&game.undo()&&game.marks[2]==16);
++    for(unsigned i=0;i<81;++i) if(!game.clues[i]) CHECK(game.hint(i));
++    CHECK(game.finished() && game.undo() && !game.finished());
++    CHECK(game.start("003020600900305001001806400008102900700000008006708200002609500800203009005010300"));
++    CHECK(game.start("200080300060070084030500209000105408000000000402706000301007040720040060004010003"));
++    Card c;
++    CHECK(c.preview(Rating::Again)==10&&c.preview(Rating::Hard)==60);
++    CHECK(c.preview(Rating::Good)==1440&&c.preview(Rating::Easy)==4320&&!c.dueMinute);
++    CHECK(c.rate(Rating::Good,100)==1440&&!c.due(1539)&&c.due(1540));
++    CHECK(c.rate(Rating::Good,1540)==8640&&c.rate(Rating::Again,10180)==10);
++    Note a{{21,1439},{22,1}}, b{{22,0}};
++    CHECK(b.before(a)&&!a.today(b.created)&&!a.due(b.created)&&a.due({22,1}));
++    CHECK(!a.due({})&&!b.due({22,30})&&!Note{}.today({}));
++    Flashcard cards[]={{"First","One",nullptr},{"Second","Two","Pair"}};
++    cards[1].memory.dueMinute=900;
++    Review session(cards,2);
++    CHECK(session.dueCount(1000)==2&&session.next(1000)&&session.face()[0]=='S');
++    CHECK(!session.grade(Rating::Good,1000)&&!session.preview(Rating::Good));
++    CHECK(session.hint()[0]=='P'&&session.usedHint());session.star();session.reveal();
++    CHECK(session.face()[0]=='T'&&session.preview(Rating::Good)==1440&&cards[1].starred);
++    CHECK(session.grade(Rating::Good,1000)&&session.face()[0]=='F');
++    CHECK(session.undo()&&session.dueCount(1000)==2&&!session.undo());
++    session.reveal();CHECK(session.grade(Rating::Again,1000));
++    session.reveal();CHECK(session.grade(Rating::Easy,1000));
++    CHECK(!session.face()&&!session.next(1009)&&session.next(1010));
++    Entry entries[]={{a,"Yesterday"},{b,"Today"},{{},"Undated"}};
++    unsigned rows[3]{};
++    CHECK(listNotes(entries,3,View::All,{22,1},rows,3)==3&&rows[0]==1&&rows[2]==2);
++    CHECK(listNotes(entries,3,View::Today,{22,1},rows,1)==1&&rows[0]==1);
++    CHECK(listNotes(entries,3,View::Due,{22,1},rows,3)==1&&rows[0]==0);
++    entries[0].complete();CHECK(!entries[0].visible(View::Due,{22,1}));
++    CHECK(!entries[1].schedule({22,1440})&&entries[1].schedule({23,0}));
++    return 0;
++}
++static_assert(tests()==0,"Core regression");
++int main(){return tests();}
+diff --git a/lib/hal/HalStorage.h b/lib/hal/HalStorage.h
+--- a/lib/hal/HalStorage.h
++++ b/lib/hal/HalStorage.h
+@@ -117,6 +117,7 @@
+   bool isDirectory() const;
+   void rewindDirectory();
+   bool close();
++  bool safeClose() { return close(); }
+   HalFile openNextFile();
+   bool isOpen() const;
+   operator bool() const;
+diff --git a/src/activities/home/HomeActivity.cpp b/src/activities/home/HomeActivity.cpp
+--- a/src/activities/home/HomeActivity.cpp
++++ b/src/activities/home/HomeActivity.cpp
+@@ -1,4 +1,7 @@
+ #include "HomeActivity.h"
++#if FREEINK_DEVICE_X4CLASSIC
++#include "TaylorTools.h"
++#endif
+ 
+ #include <Bitmap.h>
+ #include <CoverToBmpConverter.h>
+@@ -353,6 +356,12 @@
+ }
+ 
+ void HomeActivity::loop() {
++#if FREEINK_DEVICE_X4CLASSIC
++  if (mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, 650)) {
++    activityManager.pushActivity(std::make_unique<taylor::Tools>(renderer, mappedInput));
++    return;
++  }
++#endif
+   const int menuCount = getMenuItemCount();
+   const auto& metrics = UITheme::getInstance().getMetrics();
+ 
+diff --git a/src/main.cpp b/src/main.cpp
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1312,6 +1312,27 @@
+     }
+   }
+ 
++#if FREEINK_DEVICE_X4CLASSIC
++  {
++    static uint32_t lastThemeCheck = 0;
++    static int lastPeriod = -1;
++    const uint32_t tick = millis();
++    if (lastPeriod < 0 || static_cast<uint32_t>(tick - lastThemeCheck) >= 1000u) {
++      lastThemeCheck = tick;
++      const time_t wall = time(nullptr);
++      tm localClock{};
++      const bool known = localtime_r(&wall, &localClock) && localClock.tm_year >= 120;
++      const int period = !known || localClock.tm_hour < 6 || localClock.tm_hour >= 18 ? 1 : 0;
++      if (period != lastPeriod) {
++        lastPeriod = period;
++        if (SETTINGS.screenInverted != period) {
++          SETTINGS.screenInverted = period;
++          activityManager.requestUpdate();
++        }
++      }
++    }
++  }
++#endif
+   // Refresh the battery icon when USB is plugged or unplugged.
+   // Placed after sleep guards so we never queue a render that won't be processed.
+   // Not while reading: there a repaint is a full page re-render (visible
+diff --git a/src/activities/boot_sleep/BootActivity.cpp b/src/activities/boot_sleep/BootActivity.cpp
+--- a/src/activities/boot_sleep/BootActivity.cpp
++++ b/src/activities/boot_sleep/BootActivity.cpp
+@@ -1,4 +1,4 @@
+-#include "BootActivity.h"
++#include "BootActivity.h"\n#if FREEINK_DEVICE_X4CLASSIC\n#include "../home/TaylorArt.h"\n#endif
+ 
+ #include <GfxRenderer.h>
+ #include <I18n.h>
+@@ -8,6 +8,10 @@
+ 
+ void BootActivity::onEnter() {
+   Activity::onEnter();
++#if FREEINK_DEVICE_X4CLASSIC
++  taylor::splash(renderer);
++  return;
++#endif
+ 
+   const auto pageWidth = renderer.getScreenWidth();
+   const auto pageHeight = renderer.getScreenHeight();
