@@ -167,6 +167,139 @@ new file mode 100644
 +    }
 +};
 +}
+diff --git a/lib/hal/TaylorPageCache.h b/lib/hal/TaylorPageCache.h
+new file mode 100644
+--- /dev/null
++++ b/lib/hal/TaylorPageCache.h
+@@ -0,0 +1,128 @@
++#pragma once
++#include <algorithm>
++#include <cstring>
++#include <cstdlib>
++#include <memory>
++#include <vector>
++#include <string>
++#include <cstdint>
++#if defined(ESP_PLATFORM)
++#include <esp_heap_caps.h>
++#else
++#include <cstdlib>
++#endif
++// Access only while holding the HAL recursive storage lock. Only reproducible
++// book caches are eligible. A live stream pins its data through rename/unlink.
++namespace pagecache {
++constexpr size_t chunk=8192,limit=4*1024*1024;
++inline size_t used=0;
++struct Data {
++  std::vector<uint8_t*> blocks;
++  size_t bytes=0;
++  ~Data(){
++    for(auto block:blocks)std::free(block);
++    used-=blocks.size()*chunk;
++  }
++};
++struct Entry {std::string key;std::shared_ptr<Data> data;};
++inline std::vector<Entry> files;
++inline std::string root;
++inline void reset(const std::string& book){files.clear();root=book.empty()?"":book+"/";}
++inline bool transient(const char* path){
++  if(!path||root.empty()||std::strncmp(path,root.c_str(),root.size()))return false;
++  const auto* p=path+root.size();
++  return !std::strncmp(p,"img_",4)||!std::strcmp(p,"sections")||!std::strcmp(p,"html")||
++    !std::strncmp(p,"sections/",9)||!std::strncmp(p,"html/",5);
++}
++inline bool erase(const char* path){
++  auto it=std::find_if(files.begin(),files.end(),[path](auto& e){return e.key==path;});
++  if(it==files.end())return false;
++  files.erase(it);return true;
++}
++inline bool evict(){
++  for(auto it=files.begin();it!=files.end();++it){
++    if(it->data.use_count()==1&&it->key.find(".tmp")==std::string::npos){
++      files.erase(it);return true;
++    }
++  }
++  return false;
++}
++inline std::shared_ptr<Data> lookup(const char* path,bool create=false){
++  if(create){
++    erase(path);
++    if(files.size()>=128&&!evict())return {};
++    files.push_back({path,std::make_shared<Data>()});
++    return files.back().data;
++  }
++  for(auto it=files.begin();it!=files.end();++it)if(it->key==path){
++    std::rotate(it,it+1,files.end());
++    return files.back().data;
++  }
++  return {};
++}
++inline bool move(const char* from,const char* to){
++  auto data=lookup(from);if(!data)return false;
++  erase(to);erase(from);files.push_back({to,data});return true;
++}
++struct Stream {
++  std::shared_ptr<Data> data;
++  size_t pos=0;
++  bool writable=false;
++  bool grow(size_t n){
++    if(!data||!writable||n>limit)return false;
++    while(data->blocks.size()*chunk<n){
++      while(used+chunk>limit)if(!evict())return false;
++#if defined(ESP_PLATFORM)
++      auto* block=static_cast<uint8_t*>(heap_caps_calloc(1,chunk,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
++#else
++      auto* block=static_cast<uint8_t*>(std::calloc(1,chunk));
++#endif
++      if(!block)return false;
++      data->blocks.push_back(block);used+=chunk;
++    }
++    return true;
++  }
++  size_t size()const{return data?data->bytes:0;}
++  bool seekSet(uint64_t n){
++    if(!data||n>limit||(n>size()&&!grow(size_t(n))))return false;
++    pos=size_t(n);return true;
++  }
++  bool seekCur(int64_t offset){
++    if(offset< -int64_t(pos)||offset>int64_t(limit))return false;
++    return seekSet(uint64_t(int64_t(pos)+offset));
++  }
++  bool truncate(uint64_t n){
++    if(!writable||n>limit||!grow(size_t(n)))return false;
++    data->bytes=size_t(n);pos=std::min(pos,size());return true;
++  }
++  size_t position()const{return pos;}
++  int available()const{return pos>=size()?0:int(size()-pos);}
++  size_t write(const void* source,size_t count){
++    if(!source||count>limit-pos||!grow(pos+count))return 0;
++    size_t done=0;
++    while(done<count){
++      size_t n=std::min(chunk-pos%chunk,count-done);
++      std::memcpy(data->blocks[pos/chunk]+pos%chunk,static_cast<const uint8_t*>(source)+done,n);
++      pos+=n;done+=n;
++    }
++    data->bytes=std::max(data->bytes,pos);return done;
++  }
++  size_t write(uint8_t b){return write(&b,1);}
++  int read(void* dest,size_t count){
++    size_t done=0;
++    count=std::min(count,size_t(available()));
++    while(done<count){
++      size_t n=std::min(chunk-pos%chunk,count-done);
++      std::memcpy(static_cast<uint8_t*>(dest)+done,data->blocks[pos/chunk]+pos%chunk,n);
++      pos+=n;done+=n;
++    }
++    return int(done);
++  }
++  int read(){uint8_t b=0;return read(&b,1)==1?b:-1;}
++  size_t getName(char*,size_t){return 0;}
++  bool isDirectory()const{return false;}
++  void rewindDirectory(){}
++  void flush(){}
++  bool close(){data.reset();return true;}
++};
++}
 diff --git a/lib/inkcards_core/Core.h b/lib/inkcards_core/Core.h
 new file mode 100644
 --- /dev/null
@@ -1795,7 +1928,8 @@ diff --git a/tests/screens.cpp b/tests/screens.cpp
 new file mode 100644
 --- /dev/null
 +++ b/tests/screens.cpp
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,207 @@
++#include "../lib/hal/TaylorPageCache.h"
 +#include <map>
 +#include <memory>
 +#include <algorithm>
@@ -1945,6 +2079,24 @@ new file mode 100644
 +int main(){
 +  using namespace taylor;
 +  using B=MappedInputManager::Button;
++  pagecache::reset("/.crosspoint/epub_17");
++  const char* cache="/.crosspoint/epub_17/sections/2.bin";
++  assert(pagecache::transient(cache)&&!pagecache::transient("/Books/img_title.epub"));
++  assert(pagecache::transient("/.crosspoint/epub_17/img_1.png"));
++  assert(!pagecache::transient("/.crosspoint/epub_17/progress.bin"));
++  {
++    pagecache::Stream out{pagecache::lookup("tmp",true),0,true};
++    Blob data(23001,51);data[8200]=19;
++    assert(out.write(data.data(),data.size())==data.size());
++    assert(pagecache::move("tmp",cache)&&!pagecache::lookup("tmp"));
++    pagecache::Stream in{pagecache::lookup(cache)};
++    assert(in.seekSet(8200)&&in.read()==19&&in.seekCur(-1)&&in.read()==19);
++    assert(in.write(7)==0&&out.seekSet(4)&&out.write(8)==1);
++    assert(in.seekSet(4)&&in.read()==8);
++    assert(!out.seekSet(pagecache::limit+1));
++    pagecache::erase(cache);assert(in.size()==23001);
++  }
++  assert(pagecache::used==0);
 +  GfxRenderer g;MappedInputManager m;
 +  auto key=[&](Activity& a,B k,bool held=false){m.key=k;m.held=held;a.loop();m.key=B::None;m.held=false;a.render(RenderLock{});};
 +  auto check=[&](const string& s){if(g.words.find(s)==string::npos){std::cerr<<"Missing "<<s<<" in "<<g.words;std::abort();}};
@@ -2289,7 +2441,15 @@ new file mode 100644
 diff --git a/lib/hal/HalStorage.h b/lib/hal/HalStorage.h
 --- a/lib/hal/HalStorage.h
 +++ b/lib/hal/HalStorage.h
-@@ -117,6 +117,7 @@
+@@ -71,6 +71,7 @@
+   bool removeDir(const char* path);
+ 
+   static HalStorage& getInstance() { return instance; }
++  void readerCache(const std::string& path);
+ 
+   class StorageLock;  // private class, used internally
+ 
+@@ -117,6 +118,7 @@
    bool isDirectory() const;
    void rewindDirectory();
    bool close();
@@ -2800,16 +2960,109 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
  
  #include <BlePageTurner.h>
  #include <Epub/Page.h>
-@@ -119,7 +120,7 @@
- 
- constexpr char READ_FOLDER[] = "/read";
- 
--bool isInReadFolder(const std::string& path) {
-+[[maybe_unused]] bool isInReadFolder(const std::string& path) {
-   constexpr size_t n = sizeof(READ_FOLDER) - 1;
-   return path.size() > n && path.compare(0, n, READ_FOLDER) == 0 && path[n] == '/';
+@@ -117,13 +118,6 @@
+   return percent;
  }
-@@ -259,15 +260,7 @@
+ 
+-constexpr char READ_FOLDER[] = "/read";
+-
+-bool isInReadFolder(const std::string& path) {
+-  constexpr size_t n = sizeof(READ_FOLDER) - 1;
+-  return path.size() > n && path.compare(0, n, READ_FOLDER) == 0 && path[n] == '/';
+-}
+-
+ struct ProgressRange {
+   float start;
+   float end;
+@@ -154,79 +148,6 @@
+          bookmarkProgress - bookmarkProgressEpsilon <= pageRange.end;
+ }
+ 
+-std::string buildReadFolderDestination(const std::string& srcPath) {
+-  const size_t lastSlash = srcPath.rfind('/');
+-  const std::string filename = (lastSlash != std::string::npos) ? srcPath.substr(lastSlash + 1) : srcPath;
+-
+-  Storage.mkdir(READ_FOLDER);
+-  std::string dstPath = std::string(READ_FOLDER) + "/" + filename;
+-  if (!Storage.exists(dstPath.c_str())) {
+-    return dstPath;
+-  }
+-
+-  const size_t dotPos = filename.rfind('.');
+-  const std::string base = (dotPos != std::string::npos) ? filename.substr(0, dotPos) : filename;
+-  const std::string ext = (dotPos != std::string::npos) ? filename.substr(dotPos) : "";
+-  int suffix = 2;
+-  do {
+-    dstPath = std::string(READ_FOLDER) + "/" + base + " (" + std::to_string(suffix) + ")" + ext;
+-    suffix++;
+-  } while (Storage.exists(dstPath.c_str()) && suffix < 100);
+-  return dstPath;
+-}
+-
+-void moveFinishedBookToReadFolder(const std::string& srcPath, const std::string& dstPath,
+-                                  const std::string& oldCachePath) {
+-  LOG_INF("ERS", "Moving finished epub: %s -> %s", srcPath.c_str(), dstPath.c_str());
+-  if (!ClippingStore::moveBook(srcPath, dstPath)) {
+-    LOG_ERR("ERS", "Failed to move finished book and clippings to '/Read' folder");
+-    return;
+-  }
+-
+-  // Sidecars travel with the book: a protected book separated from its key no
+-  // longer opens, and sync reads the plugin metadata next to the book. A failed
+-  // move rolls everything back.
+-  static constexpr const char* SIDECARS[] = {".key", ".rights", ".meta.json"};
+-  for (size_t i = 0; i < std::size(SIDECARS); i++) {
+-    const std::string from = srcPath + SIDECARS[i];
+-    if (!Storage.exists(from.c_str())) continue;
+-    const std::string to = dstPath + SIDECARS[i];
+-    if (Storage.rename(from.c_str(), to.c_str())) continue;
+-    LOG_ERR("ERS", "Failed to move sidecar %s -> %s", from.c_str(), to.c_str());
+-    for (size_t j = 0; j < i; j++) {
+-      Storage.rename((dstPath + SIDECARS[j]).c_str(), (srcPath + SIDECARS[j]).c_str());
+-    }
+-    if (!Storage.rename(dstPath.c_str(), srcPath.c_str())) {
+-      LOG_ERR("ERS", "Failed to restore epub after sidecar move failure: %s -> %s", dstPath.c_str(), srcPath.c_str());
+-    }
+-    return;
+-  }
+-
+-  const std::string newCachePath = Epub::makeCachePath(dstPath, "/.crosspoint", dstPath);
+-  bool cacheMoved = false;
+-  if (!oldCachePath.empty() && Storage.exists(oldCachePath.c_str())) {
+-    cacheMoved = Storage.rename(oldCachePath.c_str(), newCachePath.c_str());
+-    if (!cacheMoved) {
+-      LOG_ERR("ERS", "Failed to rename cache dir %s -> %s (non-fatal)", oldCachePath.c_str(), newCachePath.c_str());
+-    }
+-  }
+-
+-  // Bookmarks are stored under the book's path. Like the cache, a failed move
+-  // is not fatal: the book is already in place.
+-  const std::string oldBookmarkPath = BookmarkUtil::getBookmarkPath(srcPath);
+-  const std::string newBookmarkPath = BookmarkUtil::getBookmarkPath(dstPath);
+-  if (Storage.exists(oldBookmarkPath.c_str()) &&
+-      (Storage.exists(newBookmarkPath.c_str()) || !Storage.rename(oldBookmarkPath.c_str(), newBookmarkPath.c_str()))) {
+-    LOG_ERR("ERS", "Failed to move bookmarks %s -> %s (non-fatal)", oldBookmarkPath.c_str(), newBookmarkPath.c_str());
+-  }
+-
+-  RECENT_BOOKS.updatePath(srcPath, dstPath, oldCachePath, cacheMoved ? newCachePath : oldCachePath);
+-  syncEngine::sleepBookMoved(srcPath, dstPath);
+-  if (APP_STATE.openEpubPath == srcPath) {
+-    APP_STATE.openEpubPath = dstPath;
+-    APP_STATE.saveToFile();
+-  }
+-}
+ 
+ // A button contact is closed right now. Reads the Xteink ADC ladder, power pin, and T5S3 expander
+ // key only; on other boards a press stops the build once the loop has debounced it.
+@@ -255,6 +176,7 @@
+   if (footnoteDepth > 0 && epub) saveLinkStack();
+ 
+   section.reset();
++  Storage.readerCache("");
+   CLIPPINGS.unload();
+ #if CROSSPOINT_VECTOR_FONTS
+   bookFontSystem.close();  // holds a reference to epub
+@@ -259,15 +181,7 @@
  #if CROSSPOINT_VECTOR_FONTS
    bookFontSystem.close();  // holds a reference to epub
  #endif
@@ -2826,7 +3079,15 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
  }
  
  bool EpubReaderActivity::loadBook() {
-@@ -801,6 +794,7 @@
+@@ -308,6 +222,7 @@
+   });
+ 
+   epub->setupCacheDir();
++  Storage.readerCache(epub->getCachePath());
+ 
+   bool progressLoaded = false;
+   HalFile f;
+@@ -801,6 +716,7 @@
      return;
    }
  
@@ -2834,7 +3095,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
    rememberBookOnceRendered();
  
    // The radio stopped for a chapter build: once the render task has let go of the lock, that page
-@@ -856,22 +850,7 @@
+@@ -856,22 +772,7 @@
    // (or paging back or a percent jump, see pageTurn/skipPages/jumpToPercent)
    // resumes reading and drops it.
    if (bookFinished && currentSpineIndex < epub->getSpineItemsCount() - 1) bookFinished = false;
@@ -2858,7 +3119,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
  
    const bool rtlBook = ReaderUtils::isRtlBookLanguage(epub->getLanguage());
    const auto touch = ReaderUtils::detectTouchPageTurn(renderer, mappedInput, rtlBook);
-@@ -1128,6 +1107,7 @@
+@@ -1128,6 +1029,7 @@
      bool succeeded = false;
      while (queued > 0 && section && !isAtEndOfBook()) {
        if (!pageTurnLocked(forward)) break;
@@ -2866,7 +3127,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
        succeeded = true;
        --queued;
      }
-@@ -1834,10 +1814,7 @@
+@@ -1834,10 +1736,7 @@
    // the latch then keeps the loop from undoing it.
    bookFinished = true;
    if (!epub) return;
@@ -2878,7 +3139,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
  }
  
  // A started build runs to the end of the chapter, one bounded step per idle loop frame, so the
-@@ -2194,15 +2171,7 @@
+@@ -2194,15 +2093,7 @@
      markPageRendered();
    }
  
@@ -2895,7 +3156,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
  
    showPendingSyncSaveError();
  
-@@ -2254,10 +2223,7 @@
+@@ -2254,10 +2145,7 @@
  
  void EpubReaderActivity::onEndOfBookRendered() {
    automaticPageTurnActive = false;
@@ -2907,7 +3168,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
    if (pendingSyncSaveError) {
      pendingSyncSaveError = false;
      GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
-@@ -2300,7 +2266,12 @@
+@@ -2300,7 +2188,12 @@
    cachedVisibleTextOffset.reset();
  }
  
@@ -2921,7 +3182,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
    // The book's confirmed last page saves the end-of-book position, which Home shows as 100%.
    const bool atEnd =
        spineIndex >= epub->getSpineItemsCount() ||
-@@ -2331,6 +2302,16 @@
+@@ -2331,6 +2224,16 @@
  void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int orientedMarginTop,
                                          const int orientedMarginRight, const int orientedMarginBottom,
                                          const int orientedMarginLeft) {
@@ -2938,7 +3199,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
    const ReaderUtils::ReaderRefreshScope readerRefresh;
    const auto t0 = millis();
    const int fontId = SETTINGS.getReaderFontId();
-@@ -2937,8 +2918,9 @@
+@@ -2937,8 +2840,9 @@
      title = epub ? epub->getTitle() : "";
    }
  
@@ -2973,3 +3234,134 @@ diff --git a/src/activities/reader/XtcReaderActivity.h b/src/activities/reader/X
    void loadProgress();
  
    bool loadBook() override;
+diff --git a/lib/hal/HalStorage.cpp b/lib/hal/HalStorage.cpp
+--- a/lib/hal/HalStorage.cpp
++++ b/lib/hal/HalStorage.cpp
+@@ -1,4 +1,5 @@
+ #include "HalStorage.h"
++#include "TaylorPageCache.h"
+ 
+ #include <FS.h>  // need to be included before SdFat.h for compatibility with FS.h's File class
+ #include <Logging.h>
+@@ -41,6 +42,10 @@
+   StorageLock() { xSemaphoreTakeRecursive(HalStorage::getInstance().storageMutex, portMAX_DELAY); }
+   ~StorageLock() { xSemaphoreGiveRecursive(HalStorage::getInstance().storageMutex); }
+ };
++void HalStorage::readerCache(const std::string& path) {
++  StorageLock lock;
++  pagecache::reset(path);
++}
+ 
+ void HalStorage::prepareForDeepSleep() {
+   StorageLock lock;
+@@ -156,6 +161,9 @@
+ 
+ class HalFile::Impl {
+  public:
++  pagecache::Stream stream;
++  bool inRam=false;
++  Impl(const char* path,bool writable):stream{pagecache::lookup(path,writable),0,writable},inRam(true){}
+   Impl(FsFile&& fsFile) : file(std::move(fsFile)) {}
+   // SdFat is not thread-safe; FsFile::close() touches SD/SPI and must run
+   // under StorageLock or it races SdSpiCard::m_spiActive across tasks and
+@@ -178,27 +186,41 @@
+ 
+ HalFile HalStorage::open(const char* path, const oflag_t oflag) {
+   StorageLock lock;  // ensure thread safety for the duration of this function
+-  return HalFile(std::make_unique<HalFile::Impl>(SDCard.open(path, oflag)));
+-}
+-
+-bool HalStorage::mkdir(const char* path, const bool pFlag) { HAL_STORAGE_WRAPPED_CALL(mkdir, path, pFlag); }
+-
+-bool HalStorage::exists(const char* path) { HAL_STORAGE_WRAPPED_CALL(exists, path); }
+-
+-bool HalStorage::remove(const char* path) { HAL_STORAGE_WRAPPED_CALL(remove, path); }
+-bool HalStorage::rename(const char* oldPath, const char* newPath) {
+-  HAL_STORAGE_WRAPPED_CALL(rename, oldPath, newPath);
+-}
+-
+-bool HalStorage::replaceFile(const char* tmpPath, const char* path) {
+-  HAL_STORAGE_WRAPPED_CALL(replaceFile, tmpPath, path);
+-}
+-
+-bool HalStorage::rmdir(const char* path) { HAL_STORAGE_WRAPPED_CALL(rmdir, path); }
+-
+-bool HalStorage::openFileForRead(const char* moduleName, const char* path, HalFile& file) {
+-  StorageLock lock;  // ensure thread safety for the duration of this function
+-  FsFile fsFile;
++  if(pagecache::transient(path))
++    return HalFile(std::make_unique<HalFile::Impl>(path,(oflag&O_ACCMODE)!=O_RDONLY));
++  return HalFile(std::make_unique<HalFile::Impl>(SDCard.open(path, oflag)));
++}
++bool HalStorage::mkdir(const char* path,const bool parents){
++  StorageLock lock;
++  return pagecache::transient(path)||SDCard.mkdir(path,parents);
++}
++bool HalStorage::exists(const char* path){
++  StorageLock lock;
++  return pagecache::transient(path)?bool(pagecache::lookup(path)):SDCard.exists(path);
++}
++bool HalStorage::remove(const char* path){
++  StorageLock lock;
++  return pagecache::transient(path)?pagecache::erase(path):SDCard.remove(path);
++}
++bool HalStorage::rename(const char* src,const char* dst){
++  StorageLock lock;
++  if(pagecache::transient(src)||pagecache::transient(dst))
++    return pagecache::transient(src)&&pagecache::transient(dst)&&pagecache::move(src,dst);
++  return SDCard.rename(src,dst);
++}
++bool HalStorage::replaceFile(const char* tmpPath,const char* path){
++  StorageLock lock;
++  if(pagecache::transient(tmpPath)||pagecache::transient(path))
++    return pagecache::transient(tmpPath)&&pagecache::transient(path)&&pagecache::move(tmpPath,path);
++  return SDCard.replaceFile(tmpPath,path);
++}
++bool HalStorage::rmdir(const char* path){HAL_STORAGE_WRAPPED_CALL(rmdir,path);}
++bool HalStorage::openFileForRead(const char* moduleName,const char* path,HalFile& file){
++  StorageLock lock;
++  if(pagecache::transient(path)){
++    file=HalFile(std::make_unique<HalFile::Impl>(path,false));return bool(file);
++  }
++  FsFile fsFile;
+   bool ok = SDCard.openFileForRead(moduleName, path, fsFile);
+   file = HalFile(std::make_unique<HalFile::Impl>(std::move(fsFile)));
+   return ok;
+@@ -210,6 +232,9 @@
+ 
+ bool HalStorage::openFileForWrite(const char* moduleName, const char* path, HalFile& file) {
+   StorageLock lock;  // ensure thread safety for the duration of this function
++  if(pagecache::transient(path)){
++    file=HalFile(std::make_unique<HalFile::Impl>(path,true));return bool(file);
++  }
+   FsFile fsFile;
+   bool ok = SDCard.openFileForWrite(moduleName, path, fsFile);
+   file = HalFile(std::make_unique<HalFile::Impl>(std::move(fsFile)));
+@@ -233,11 +258,13 @@
+ #define HAL_FILE_WRAPPED_CALL(method, ...) \
+   HalStorage::StorageLock lock;            \
+   assert(impl != nullptr);                 \
+-  return impl->file.method(__VA_ARGS__);
+-
+-#define HAL_FILE_FORWARD_CALL(method, ...) \
+-  assert(impl != nullptr);                 \
+-  return impl->file.method(__VA_ARGS__);
++  if(impl->inRam)return impl->stream.method(__VA_ARGS__); \
++  return impl->file.method(__VA_ARGS__);
++
++#define HAL_FILE_FORWARD_CALL(method, ...) \
++  assert(impl != nullptr); \
++  if(impl->inRam){HalStorage::StorageLock lock;return impl->stream.method(__VA_ARGS__);} \
++  return impl->file.method(__VA_ARGS__);
+ 
+ void HalFile::flush() { HAL_FILE_WRAPPED_CALL(flush, ); }
+ size_t HalFile::getName(char* name, size_t len) { HAL_FILE_WRAPPED_CALL(getName, name, len); }
+@@ -271,5 +298,7 @@
+   assert(impl != nullptr);
+   return HalFile(std::make_unique<Impl>(impl->file.openNextFile()));
+ }
+-bool HalFile::isOpen() const { return impl != nullptr && impl->file.isOpen(); }  // already thread-safe, no need to wrap
++bool HalFile::isOpen() const {
++  return impl && (impl->inRam?bool(impl->stream.data):impl->file.isOpen());
++}
+ HalFile::operator bool() const { return isOpen(); }
