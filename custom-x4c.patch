@@ -804,7 +804,7 @@ new file mode 100644
 +    Screen("SetDateTime",g,m),onDone(std::move(callback)){
 +    prompted=true;
 +    time_t t=time(nullptr);
-+    if(!effectiveDay())t=time_t(std::max(stats().lastKnownEpochDay,18262u))*86400+43200;
++    if(!effectiveDay())t=time_t(std::max<uint32_t>(stats().lastKnownEpochDay,18262u))*86400+43200;
 +    localtime_r(&t,&value);
 +  }
 +  void loop() override {
@@ -2151,6 +2151,62 @@ new file mode 100644
 +    Export-InkPlate "slot$($k+1)" 800 480 $v[0] $v[1] $v[2]
 +  }
 +} finally {$pic.Dispose()}
+diff --git a/tools/release.py b/tools/release.py
+new file mode 100644
+--- /dev/null
++++ b/tools/release.py
+@@ -0,0 +1,51 @@
++"""Check the candidate diff against a clean checkout. Never publishes binaries."""
++import argparse, hashlib, json, re, subprocess
++from pathlib import Path
++
++PIN = "a7821a29aa61677a0a768dd84dfc60a0404b74ff"
++def demand(ok,reason):
++    if not ok:
++        raise SystemExit("FAIL "+reason)
++
++def main():
++    ap=argparse.ArgumentParser()
++    ap.add_argument('--version',required=True)
++    ap.add_argument('--patch',type=Path,default=Path('custom-x4c.patch'))
++    ap.add_argument('--base',type=Path,default=Path('upstream'))
++    ap.add_argument('--check',action='store_true')
++    args=ap.parse_args()
++    demand(args.version=='v1.0','version')
++    patch=args.patch.resolve()
++    data=patch.read_bytes()
++    demand(b'\0' not in data and b'\r' not in data and data.endswith(b'\n'),'NUL or non-LF patch')
++    git=['git','-c','safe.directory='+args.base.resolve().as_posix(),'-c','core.autocrlf=false','-C',str(args.base)]
++    demand(subprocess.check_output(git+['rev-parse','HEAD']).decode().strip()==PIN,'wrong base')
++    subprocess.run(git+['apply','--check','--whitespace=error',str(patch)],check=True)
++    files={}
++    for part in data.decode().split('diff --git a/')[1:]:
++        name=part.split(' b/',1)[0]
++        files[name]='\n'.join(s[1:] for s in part.splitlines() if s.startswith('+') and not s.startswith('+++'))
++    cpp='\n'.join(v for p,v in files.items() if p.endswith(('.cpp','.h')))
++    demand(not re.search(r'(?:\.|->)\s*close\s*\(',cpp),'raw close')
++    demand(not re.search(r'\b(?:PROGMEM|delay\s*\()',cpp),'flash bitmap or delay')
++    for kind,n in re.findall(r'\b(uint8_t|int8_t|char|uint16_t|int16_t|uint32_t|int32_t|int|float|double)\s+\w+\[(\d+)\]',cpp):
++        size={'uint8_t':1,'int8_t':1,'char':1,'uint16_t':2,'int16_t':2,'double':8}.get(kind,4)*int(n)
++        demand(size<512,'large fixed array')
++    for p,v in files.items():
++        if p.startswith(('lib/inkcards_core/','lib/games_core/')):
++            demand(not re.search(r'#include.*(Arduino|Hal|FreeRTOS|esp_|freertos|SD\.h)',v),'target dependency '+p)
++    for token in ['taylor::HomeActivity','taylor::LibraryListActivity','SetDateTimeActivity','taylor::battery',
++                  'x4cDrawReaderHudPill','!display.isInverted()', 'library_genres.bin','decks_index.bin',
++                  'reading_stats.rev','books_stats.rev','screensavers/slot','screensavers/light/home_art.bin',
++                  'class InkCardsActivity','class GamesActivity','class Sudoku','safeClose','replaceFile']:
++        demand(token in cpp,'missing '+token)
++    meta={'version':args.version,'base':PIN,'sha256':hashlib.sha256(data).hexdigest(),'bytes':len(data),'paths':sorted(files)}
++    out=patch.with_name('release_manifest.json')
++    if args.check:
++        demand(json.loads(out.read_text(encoding='utf8'))==meta,'stale manifest')
++    else:
++        out.write_text(json.dumps(meta,indent=2)+'\n',encoding='utf8')
++    print('PASS patch checks',meta['sha256'])
++
++if __name__=='__main__':
++    main()
 diff --git a/tools/sync_x4.py b/tools/sync_x4.py
 new file mode 100644
 --- /dev/null
@@ -2753,7 +2809,24 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
    constexpr size_t n = sizeof(READ_FOLDER) - 1;
    return path.size() > n && path.compare(0, n, READ_FOLDER) == 0 && path[n] == '/';
  }
-@@ -801,6 +802,7 @@
+@@ -259,15 +260,7 @@
+ #if CROSSPOINT_VECTOR_FONTS
+   bookFontSystem.close();  // holds a reference to epub
+ #endif
+-  if (pendingReadFolderMove && epub) {
+-    const std::string srcPath = epub->getPath();
+-    const std::string oldCachePath = epub->getCachePath();
+-    const std::string dstPath = buildReadFolderDestination(srcPath);
+-    epub.reset();
+-    moveFinishedBookToReadFolder(srcPath, dstPath, oldCachePath);
+-  } else {
+-    epub.reset();
+-  }
++  epub.reset();
+ }
+ 
+ bool EpubReaderActivity::loadBook() {
+@@ -801,6 +794,7 @@
      return;
    }
  
@@ -2761,7 +2834,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
    rememberBookOnceRendered();
  
    // The radio stopped for a chapter build: once the render task has let go of the lock, that page
-@@ -856,22 +858,7 @@
+@@ -856,22 +850,7 @@
    // (or paging back or a percent jump, see pageTurn/skipPages/jumpToPercent)
    // resumes reading and drops it.
    if (bookFinished && currentSpineIndex < epub->getSpineItemsCount() - 1) bookFinished = false;
@@ -2785,7 +2858,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
  
    const bool rtlBook = ReaderUtils::isRtlBookLanguage(epub->getLanguage());
    const auto touch = ReaderUtils::detectTouchPageTurn(renderer, mappedInput, rtlBook);
-@@ -1128,6 +1115,7 @@
+@@ -1128,6 +1107,7 @@
      bool succeeded = false;
      while (queued > 0 && section && !isAtEndOfBook()) {
        if (!pageTurnLocked(forward)) break;
@@ -2793,16 +2866,19 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
        succeeded = true;
        --queued;
      }
-@@ -1837,7 +1825,7 @@
-   if (SETTINGS.removeReadBooksFromRecents && !recentsEntryRemoved) {
-     recentsEntryRemoved = RECENT_BOOKS.removeByPath(epub->getPath());
-   }
+@@ -1834,10 +1814,7 @@
+   // the latch then keeps the loop from undoing it.
+   bookFinished = true;
+   if (!epub) return;
+-  if (SETTINGS.removeReadBooksFromRecents && !recentsEntryRemoved) {
+-    recentsEntryRemoved = RECENT_BOOKS.removeByPath(epub->getPath());
+-  }
 -  pendingReadFolderMove = SETTINGS.moveFinishedToReadFolder && !isInReadFolder(epub->getPath());
 +  pendingReadFolderMove=false;
  }
  
  // A started build runs to the end of the chapter, one bounded step per idle loop frame, so the
-@@ -2194,15 +2182,7 @@
+@@ -2194,15 +2171,7 @@
      markPageRendered();
    }
  
@@ -2819,7 +2895,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
  
    showPendingSyncSaveError();
  
-@@ -2254,10 +2234,7 @@
+@@ -2254,10 +2223,7 @@
  
  void EpubReaderActivity::onEndOfBookRendered() {
    automaticPageTurnActive = false;
@@ -2831,7 +2907,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
    if (pendingSyncSaveError) {
      pendingSyncSaveError = false;
      GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
-@@ -2300,7 +2277,12 @@
+@@ -2300,7 +2266,12 @@
    cachedVisibleTextOffset.reset();
  }
  
@@ -2845,7 +2921,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
    // The book's confirmed last page saves the end-of-book position, which Home shows as 100%.
    const bool atEnd =
        spineIndex >= epub->getSpineItemsCount() ||
-@@ -2331,6 +2313,16 @@
+@@ -2331,6 +2302,16 @@
  void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int orientedMarginTop,
                                          const int orientedMarginRight, const int orientedMarginBottom,
                                          const int orientedMarginLeft) {
@@ -2862,7 +2938,7 @@ diff --git a/src/activities/reader/EpubReaderActivity.cpp b/src/activities/reade
    const ReaderUtils::ReaderRefreshScope readerRefresh;
    const auto t0 = millis();
    const int fontId = SETTINGS.getReaderFontId();
-@@ -2937,8 +2929,9 @@
+@@ -2937,8 +2918,9 @@
      title = epub ? epub->getTitle() : "";
    }
  
