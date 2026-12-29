@@ -376,7 +376,7 @@ diff --git a/lib/inkcards_core/Core.h b/lib/inkcards_core/Core.h
 new file mode 100644
 --- /dev/null
 +++ b/lib/inkcards_core/Core.h
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,166 @@
 +#pragma once
 +#include <stdint.h>
 +#include <stddef.h>
@@ -403,12 +403,23 @@ new file mode 100644
 +struct BookLedger {
 +    enum : uint8_t { kBookFlagFinished=1, kBookFlagCountedFinished=2 };
 +    uint8_t flags=0;
++    static constexpr bool space(char c){return c==' '||c=='\r'||c=='\n'||c=='\t';}
 +    static constexpr uint32_t computeBookHash(const char* path,const char* title) {
++        auto key=path&&*path?path:title;
++        if(!key)return 0;
++        while(space(*key))++key;
++        auto end=key;
++        while(*end)++end;
++        while(end>key&&space(end[-1]))--end;
++        if(key==end)return 0;
 +        uint32_t h=2166136261u;
-+        for (const char* s=path;*s;++s) h=(h^uint8_t(*s))*16777619u;
-+        h*=16777619u;
-+        for (const char* s=title;*s;++s) h=(h^uint8_t(*s))*16777619u;
-+        return h;
++        while(key!=end){
++            uint8_t c=*key++;
++            if(c=='\\')c='/';
++            if(c>='A'&&c<='Z')c+='a'-'A';
++            h=(h^c)*16777619u;
++        }
++        return h?h:1;
 +    }
 +    constexpr void finish(uint32_t& total) {
 +        if (!(flags&kBookFlagCountedFinished) && total!=UINT32_MAX) ++total;
@@ -422,45 +433,86 @@ new file mode 100644
 +inline constexpr void put32(uint8_t* p,uint32_t v) {
 +    for(unsigned j=0;j<4;++j) p[j]=uint8_t(v>>(8*j));
 +}
++inline constexpr uint16_t get16(const uint8_t* p){return uint16_t(p[0]|(p[1]<<8));}
++inline constexpr uint16_t sat16(uint32_t n){return n>65535?65535:uint16_t(n);}
++inline constexpr void put16(uint8_t* p,uint32_t n){
++    p[0]=uint8_t(sat16(n));p[1]=uint8_t(sat16(n)>>8);
++}
++inline constexpr uint32_t add32(uint32_t a,uint32_t b){return b>UINT32_MAX-a?UINT32_MAX:a+b;}
 +struct ReadingStats {
 +    uint32_t lastKnownEpochDay=0,streakDays=0,bestStreakDays=0,totalPages=0,totalMins=0,booksFinished=0;
 +    uint16_t minsPerDay30[30]{};
++    uint8_t fields[252]{};
++    bool damaged=false;
 +    constexpr uint32_t resolveEffectiveDay(uint32_t day) const {
 +        return day>lastKnownEpochDay?day:lastKnownEpochDay;
 +    }
++    constexpr void advance(unsigned start,unsigned count,unsigned delta){
++        for(unsigned i=0;i<count;++i)
++            put16(fields+start+2*i,delta<count-i?get16(fields+start+2*(i+delta)):0u);
++    }
 +    constexpr void rolloverToDay(uint32_t day) {
-+        if(day<=lastKnownEpochDay) return;
++        if(day<=lastKnownEpochDay)return;
 +        unsigned delta=day-lastKnownEpochDay;
-+        if(delta>1 || !minsPerDay30[lastKnownEpochDay%30]) streakDays=0;
-+        for(unsigned j=0;j<delta && j<30;++j) minsPerDay30[(day-j)%30]=0;
++        if(delta>1||!minsPerDay30[lastKnownEpochDay%30])streakDays=0;
++        for(unsigned j=0;j<delta&&j<30;++j)minsPerDay30[(day-j)%30]=0;
++        advance(32,7,delta);advance(124,7,delta);advance(138,30,delta);
++        for(unsigned j=0;j<12&&j<day/30-lastKnownEpochDay/30;++j){
++            auto pos=2*((day/30-j)%12);
++            put16(fields+198+pos,0);put16(fields+222+pos,0);
++        }
++        put32(fields+28,0);put32(fields+120,0);
 +        lastKnownEpochDay=day;
 +    }
-+    constexpr void record(uint32_t minutes) {
-+        if(!minutes) return;
++    constexpr void bump(size_t at,uint32_t n){put16(fields+at,add32(get16(fields+at),n));}
++    constexpr void record(uint32_t minutes,uint32_t pages=0) {
++        if(!minutes&&!pages)return;
 +        auto& slot=minsPerDay30[lastKnownEpochDay%30];
-+        if(!slot && streakDays<UINT32_MAX) ++streakDays;
-+        if(streakDays>bestStreakDays) bestStreakDays=streakDays;
-+        slot=minutes>65535u-slot?65535u:uint16_t(slot+minutes);
-+        totalMins=minutes>UINT32_MAX-totalMins?UINT32_MAX:totalMins+minutes;
++        if(!slot&&!get32(fields+28)&&streakDays<65535)++streakDays;
++        if(streakDays>bestStreakDays)bestStreakDays=streakDays;
++        slot=sat16(add32(slot,minutes));
++        totalMins=add32(totalMins,minutes);totalPages=add32(totalPages,pages);
++        put32(fields+20,lastKnownEpochDay);
++        put32(fields+28,add32(get32(fields+28),pages));
++        put32(fields+120,add32(get32(fields+120),minutes));
++        bump(44,pages);bump(136,minutes);bump(196,pages);
++        auto offset=2*((lastKnownEpochDay/30)%12);
++        bump(198+offset,pages);bump(222+offset,minutes);
 +    }
 +    constexpr bool encode(uint8_t* p,size_t n) const {
-+        if(!p||n!=320) return false;
-+        for(size_t j=0;j<n;++j) p[j]=0;
-+        put32(p,0x54534452); put32(p+4,3);
-+        put32(p+8,lastKnownEpochDay); put32(p+12,streakDays); put32(p+16,bestStreakDays);
-+        put32(p+20,totalPages); put32(p+24,totalMins); put32(p+28,booksFinished);
-+        for(unsigned j=0;j<30;++j) {
-+            p[32+j*2]=uint8_t(minsPerDay30[j]); p[33+j*2]=uint8_t(minsPerDay30[j]>>8);
-+        }
-+        put32(p+n-4,crc32(p,n-4)); return true;
++        if(!p||n!=320||damaged)return false;
++        for(size_t j=0;j<252;++j)p[j]=fields[j];
++        put32(p,0x54534452);p[4]=3;
++        put16(p+8,booksFinished);put32(p+12,totalPages);put32(p+16,totalMins);
++        put16(p+24,streakDays);put16(p+26,bestStreakDays);
++        if(!get16(p+118))put16(p+118,30);
++        uint32_t sum=0;
++        for(unsigned j=0;j<30;++j){put16(p+252+2*j,minsPerDay30[j]);sum+=minsPerDay30[j];}
++        put32(p+246,sum);put32(p+312,lastKnownEpochDay);
++        put32(p+316,crc32(p,316));return true;
 +    }
 +    constexpr bool decode(const uint8_t* p,size_t n) {
-+        if(!p || (n!=128 && n!=256 && n!=320)) return false;
-+        if(get32(p)!=0x54534452 || get32(p+4)!=(n==128?1u:n==256?2u:3u)
-+            || get32(p+n-4)!=crc32(p,n-4)) return false;
-+        lastKnownEpochDay=get32(p+8); streakDays=get32(p+12); bestStreakDays=get32(p+16);
-+        totalPages=get32(p+20); totalMins=get32(p+24); booksFinished=get32(p+28);
-+        for(unsigned j=0;j<30;++j) minsPerDay30[j]=uint16_t(p[32+j*2]|(p[33+j*2]<<8));
++        if(!p||(n!=128&&n!=256&&n!=320))return false;
++        if(get32(p)!=0x54534452||p[4]!=(n==128?1u:n==256?2u:3u)
++            ||get32(p+n-4)!=crc32(p,n-4))return false;
++        damaged=false;
++        for(size_t j=0;j<252;++j)fields[j]=j<(n==128?118u:252u)?p[j]:0;
++        booksFinished=get16(p+8);totalPages=get32(p+12);totalMins=get32(p+16);
++        lastKnownEpochDay=get32(p+20);streakDays=get16(p+24);bestStreakDays=get16(p+26);
++        if(bestStreakDays<streakDays)bestStreakDays=streakDays;
++        for(auto& slot:minsPerDay30)slot=0;
++        if(n==320){
++            for(unsigned i=0;i<30;++i)minsPerDay30[i]=get16(p+252+2*i);
++            if(get32(p+312)>lastKnownEpochDay)lastKnownEpochDay=get32(p+312);
++        }else if(n==256){
++            for(unsigned i=0;i<7&&i<=lastKnownEpochDay;++i)
++                minsPerDay30[(lastKnownEpochDay-i)%30]=get16(p+136-2*i);
++            if(!minsPerDay30[lastKnownEpochDay%30])minsPerDay30[lastKnownEpochDay%30]=sat16(get32(p+120));
++        }else{
++            for(unsigned i=0;i<14;++i)fields[184+i]=p[32+i];
++            auto offset=2*((lastKnownEpochDay/30)%12);
++            put16(fields+198+offset,totalPages);put16(fields+222+offset,totalMins);
++        }
 +        return true;
 +    }
 +};
@@ -1418,7 +1470,7 @@ diff --git a/src/taylor/Home.h b/src/taylor/Home.h
 new file mode 100644
 --- /dev/null
 +++ b/src/taylor/Home.h
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,167 @@
 +#pragma once
 +#include "Screen.h"
 +#include "Clock.h"
@@ -1471,7 +1523,9 @@ new file mode 100644
 +      case 6:activityManager.pushActivity(std::make_unique<SetDateTimeActivity>(renderer,mappedInput));break;
 +      case 7:{
 +        uint16_t minutes=target==30?45:target==45?60:30;
-+        if(save("goal.bin",minutes))target=minutes;else notice="Cannot save goal";break;
++        auto changed=totals;inkcards::put16(changed.fields+118,minutes);
++        if(persistStats(changed)){target=minutes;totals=changed;}else notice="Cannot save goal";
++        break;
 +      }
 +    }
 +  }
@@ -1707,7 +1761,7 @@ new file mode 100644
 +          auto& item=catalog[visible[pos]];
 +          auto s=stats();auto row=item.book;
 +          if(row.done())row.flag.markUnread();else row.flag.finish(s.booksFinished);
-+          row.last=uint32_t(time(nullptr));
++          row.name(item.title);row.last=s.lastKnownEpochDay;
 +          if(shelf.update(row,s)){item.book=row;filter();}else saved(false);
 +        }else if(n==1){type("Search books",query,72,[this](string s){query=s;filter();});return;}
 +        else if(n==2){reverse=!reverse;filter();}
@@ -1835,7 +1889,7 @@ diff --git a/src/taylor/Store.h b/src/taylor/Store.h
 new file mode 100644
 --- /dev/null
 +++ b/src/taylor/Store.h
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,228 @@
 +#pragma once
 +#include <HalStorage.h>
 +#include <HalPowerManager.h>
@@ -1882,6 +1936,23 @@ new file mode 100644
 +  if(readFile(path,data,binary)||readFile(path+".bak",data,binary))return true;
 +  data.clear();return false;
 +}
++inline bool validRecord(const string& path,const Bytes& b){
++  if(path==state+"reading_stats.rev"){
++    inkcards::ReadingStats s;
++    return s.decode(b.data(),b.size());
++  }
++  if(path==state+"books_stats.rev"){
++    if(b.size()<16||std::memcmp(b.data(),"BKLD",4)||b[4]!=1||
++       16u+64u*inkcards::get16(b.data()+6)!=b.size())return false;
++    uint32_t last=0;
++    for(size_t i=12;i<b.size()-4;i+=64){
++      auto key=inkcards::get32(b.data()+i);
++      if(key<=last||b[i+17]>100)return false;
++      last=key;
++    }
++  }
++  return true;
++}
 +inline bool commitFile(const string& path,const uint8_t* bytes,size_t n,bool binary){
 +  if(!powered()||n>2097152||(!bytes && n))return false;
 +  auto parent=path.substr(0,path.rfind('/'));
@@ -1895,9 +1966,9 @@ new file mode 100644
 +  w.file.flush();
 +  if(!w.file.safeClose()||!ok)return false;
 +  Bytes check;
-+  if(!readFile(tmp,check,binary)||check.size()!=n||inkcards::crc32(check.data(),n)!=crc)return false;
++  if(!readFile(tmp,check,binary)||!validRecord(path,check)||check.size()!=n||inkcards::crc32(check.data(),n)!=crc)return false;
 +  if(!powered())return false;
-+  bool rotate=Storage.exists(path.c_str()) && readFile(path,check,binary);
++  bool rotate=Storage.exists(path.c_str()) && readFile(path,check,binary) && validRecord(path,check);
 +  if(rotate && !Storage.replaceFile(path.c_str(),bak.c_str()))return false;
 +  if(Storage.replaceFile(tmp.c_str(),path.c_str()))return true;
 +  if(rotate)Storage.rename(bak.c_str(),path.c_str());
@@ -1948,6 +2019,7 @@ new file mode 100644
 +  inkcards::ReadingStats s;
 +  Bytes b;
 +  const string path=state+"reading_stats.rev";
++  s.damaged=Storage.exists(path.c_str())||Storage.exists((path+".bak").c_str());
 +  for(const string& candidate:{path,path+".bak"})
 +    if(readFile(candidate,b,true,320)&&s.decode(b.data(),b.size()))break;
 +  s.rolloverToDay(s.resolveEffectiveDay(effectiveDay()));
@@ -1962,6 +2034,13 @@ new file mode 100644
 +  inkcards::BookLedger flag{};
 +  uint8_t percent=0;
 +  uint16_t remainder=0;
++  char title[44]{};
++  void name(const string& value){
++    std::memset(title,0,sizeof(title));
++    size_t n=std::min<size_t>(value.size(),43);
++    while(n&&n<value.size()&&(uint8_t(value[n])&192)==128)--n;
++    std::memcpy(title,value.data(),n);
++  }
 +  bool done()const{return flag.flags&inkcards::BookLedger::kBookFlagFinished;}
 +};
 +inline uint32_t bookKey(const string& path){
@@ -1976,10 +2055,22 @@ new file mode 100644
 +  const string path=state+"books_stats.rev";
 +  Shelf(){
 +    Bytes b;
-+    if(load(path,b)&&((b.size()-4)%sizeof(Book))==0){
-+      books.resize((b.size()-4)/sizeof(Book));
-+      if(!books.empty())std::memcpy(books.data(),b.data(),b.size()-4);
-+    } else damaged=Storage.exists(path.c_str())||Storage.exists((path+".bak").c_str());
++    damaged=Storage.exists(path.c_str())||Storage.exists((path+".bak").c_str());
++    for(const string& candidate:{path,path+".bak"}){
++      if(!readFile(candidate,b,true)||!validRecord(path,b))continue;
++      books.resize(inkcards::get16(b.data()+6));
++      size_t at=12;
++      for(auto& row:books){
++        auto p=b.data()+at;at+=64;
++        row.hash=inkcards::get32(p);
++        auto secs=inkcards::get32(p+4);
++        row.minutes=secs/60;row.remainder=secs%60;
++        row.pages=inkcards::get32(p+8);row.last=inkcards::get32(p+12);
++        row.flag.flags=p[16];row.percent=p[17];
++        std::memcpy(row.title,p+20,43);
++      }
++      damaged=false;break;
++    }
 +  }
 +  Book find(const string& file)const{
 +    Book key;key.hash=bookKey(file);
@@ -1987,20 +2078,34 @@ new file mode 100644
 +    return key;
 +  }
 +  bool update(Book row,inkcards::ReadingStats& s){
-+    if(damaged||!powered())return false;
++    if(damaged||s.damaged||!row.hash||!powered())return false;
 +    auto next=books;bool found=false;
 +    for(auto& item:next)if(item.hash==row.hash){item=row;found=true;break;}
 +    if(!found)next.push_back(row);
 +    uint32_t count=0;
 +    for(auto& item:next)if(item.flag.flags&2)++count;
 +    s.booksFinished=std::max(s.booksFinished,count);
-+    if(!saveBytes(path,next.data(),next.size()*sizeof(Book)))return false;
++    if(next.size()>(2097152-16)/64)return false;
++    std::sort(next.begin(),next.end(),[](const Book& a,const Book& b){return a.hash<b.hash;});
++    Bytes buf(12+64*next.size());
++    std::memcpy(buf.data(),"BKLD",4);buf[4]=1;inkcards::put16(buf.data()+6,next.size());
++    size_t at=12;
++    for(auto& entry:next){
++      auto p=buf.data()+at;at+=64;
++      inkcards::put32(p,entry.hash);
++      inkcards::put32(p+4,uint32_t(std::min<uint64_t>(UINT32_MAX,uint64_t(entry.minutes)*60+entry.remainder)));
++      inkcards::put32(p+8,entry.pages);inkcards::put32(p+12,entry.last);
++      p[16]=entry.flag.flags;p[17]=entry.percent;
++      std::memcpy(p+20,entry.title,43);
++    }
++    inkcards::put16(s.fields+6,std::max<size_t>(inkcards::get16(s.fields+6),next.size()));
++    if(!saveBytes(path,buf.data(),buf.size()))return false;
 +    books.swap(next);return persistStats(s);
 +  }
 +};
 +struct Summary {uint32_t minutes=0,pages=0;string title;};
 +inline Summary lastSession;
-+inline unsigned goal(){uint16_t g=30;get("goal.bin",g);return g==45||g==60?g:30;}
++inline unsigned goal(){auto history=stats();auto g=inkcards::get16(history.fields+118);return g==45||g==60?g:30;}
 +inline string duration(unsigned m){return m>=60?to_string(m/60)+"h "+to_string(m%60)+"m":to_string(m)+"m";}
 +inline std::vector<string> split(const string& str,char separator='\n'){
 +  std::vector<string> v;
@@ -2017,7 +2122,7 @@ diff --git a/tests/screens.cpp b/tests/screens.cpp
 new file mode 100644
 --- /dev/null
 +++ b/tests/screens.cpp
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,266 @@
 +#include "../lib/hal/TaylorPageCache.h"
 +#include <map>
 +#include <memory>
@@ -2230,6 +2335,20 @@ new file mode 100644
 +  key(l,B::Left);check("READ (1)");key(l,B::Confirm,true);key(l,B::Confirm);
 +  key(l,B::Right);key(l,B::Confirm,true);key(l,B::Confirm);
 +  assert(stats().booksFinished==1&&disk.at("/Books/A.epub")[0]==42);
++  {
++    string path=state+"books_stats.rev";
++    assert(disk.at(path).size()==80&&disk.at(path)[28]==3);
++    disk[path+".bak"]={66,75,76,68,1,0,1,0,0,0,0,0,112,180,91,24,165,14,0,0,123,1,0,0,33,78,0,0,3,100,0,0,65,108,109,97,110,97,99,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,215,79,21,154};
++    disk[path][12]^=4;
++    Shelf recovered;auto entry=recovered.find("/Books/A.epub");
++    assert(!recovered.damaged&&entry.done()&&entry.minutes==62&&entry.remainder==29&&entry.pages==379);
++    assert(entry.last==20001&&entry.percent==100&&string(entry.title)=="Almanac");
++    auto history=stats();assert(recovered.update(entry,history));
++    assert(disk.at(path)==disk.at(path+".bak"));
++    disk[path][0]^=1;disk[path+".bak"][0]^=1;
++    Shelf broken;assert(broken.damaged&&!broken.update(entry,history));
++    disk[path][0]^=1;disk[path+".bak"][0]^=1;
++  }
 +  assert(putText("/inkcards/Test.deck","Q1\tA1\tH1\nQ2\tA2\tH2\n"));
 +  InkCardsActivity cards(g,m);cards.onEnter();key(cards,B::Confirm);check("2 due");
 +  key(cards,B::Confirm);check("Q1");key(cards,B::Right);check("H1");key(cards,B::Confirm);check("Good");
@@ -2293,7 +2412,7 @@ diff --git a/tests/taylor.cpp b/tests/taylor.cpp
 new file mode 100644
 --- /dev/null
 +++ b/tests/taylor.cpp
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,219 @@
 +#include "../lib/games_core/Puzzles.h"
 +#include "../lib/inkcards_core/Review.h"
 +#include "../lib/inkcards_core/Timeline.h"
@@ -2327,11 +2446,136 @@ new file mode 100644
 +    s.rolloverToDay(130);CHECK(!s.streakDays && s.minsPerDay30[11]==10 && !s.minsPerDay30[10]);
 +    s.rolloverToDay(161);for(auto m:s.minsPerDay30) CHECK(!m);
 +    s.record(30);CHECK(s.encode(data,320));
-+    for(unsigned v=3;v;--v){
-+        unsigned n=v==3?320:v*128;
-+        put32(data+4,v);put32(data+n-4,crc32(data,n-4));
-+        ReadingStats t;CHECK(t.decode(data,n)&&t.minsPerDay30[11]==30&&t.booksFinished==1);
-+        data[n-1]^=1;CHECK(!t.decode(data,n));
++    CHECK(data[4]==3 && data[274]==30 && get32(data+312)==161 && data[8]==1);
++    CHECK(BookLedger::computeBookHash("  \\Books\\A.epub ","ignored")==408663152u);
++    CHECK(BookLedger::computeBookHash("/Books/A.epub","Title")==BookLedger::computeBookHash("/books/a.epub","Different"));
++    // Independent little-endian fixtures. CRC bytes are fixed outside the codec.
++    {
++        uint8_t fixture[128]{};
++        fixture[0]=82;
++        fixture[1]=68;
++        fixture[2]=83;
++        fixture[3]=84;
++        fixture[4]=1;
++        fixture[5]=47;
++        fixture[6]=31;
++        fixture[8]=12;
++        fixture[12]=148;
++        fixture[13]=38;
++        fixture[16]=128;
++        fixture[17]=13;
++        fixture[20]=33;
++        fixture[21]=78;
++        fixture[24]=7;
++        fixture[26]=34;
++        fixture[46]=83;
++        fixture[47]=116;
++        fixture[48]=97;
++        fixture[49]=114;
++        fixture[50]=32;
++        fixture[51]=99;
++        fixture[52]=104;
++        fixture[53]=97;
++        fixture[54]=114;
++        fixture[55]=116;
++        fixture[124]=1;
++        fixture[125]=42;
++        fixture[126]=184;
++        fixture[127]=189;
++        ReadingStats t;
++        CHECK(t.decode(fixture,sizeof(fixture))&&t.booksFinished==12&&t.totalMins==3456&&t.totalPages==9876);
++        CHECK(t.streakDays==7&&t.bestStreakDays==34&&t.lastKnownEpochDay==20001);
++        CHECK(t.minsPerDay30[21]==0&&t.minsPerDay30[15]==0);
++        CHECK(t.encode(data,320)&&data[4]==3&&data[5]==47&&data[6]==31&&data[46]=='S');
++        fixture[46]^=1;CHECK(!t.decode(fixture,sizeof(fixture)));
++    }
++    {
++        uint8_t fixture[256]{};
++        fixture[0]=82;
++        fixture[1]=68;
++        fixture[2]=83;
++        fixture[3]=84;
++        fixture[4]=2;
++        fixture[5]=47;
++        fixture[6]=31;
++        fixture[8]=12;
++        fixture[12]=148;
++        fixture[13]=38;
++        fixture[16]=128;
++        fixture[17]=13;
++        fixture[20]=33;
++        fixture[21]=78;
++        fixture[24]=7;
++        fixture[26]=34;
++        fixture[46]=83;
++        fixture[47]=116;
++        fixture[48]=97;
++        fixture[49]=114;
++        fixture[50]=32;
++        fixture[51]=99;
++        fixture[52]=104;
++        fixture[53]=97;
++        fixture[54]=114;
++        fixture[55]=116;
++        fixture[118]=45;
++        fixture[120]=33;
++        fixture[136]=33;
++        fixture[252]=173;
++        fixture[253]=215;
++        fixture[254]=78;
++        fixture[255]=189;
++        ReadingStats t;
++        CHECK(t.decode(fixture,sizeof(fixture))&&t.booksFinished==12&&t.totalMins==3456&&t.totalPages==9876);
++        CHECK(t.streakDays==7&&t.bestStreakDays==34&&t.lastKnownEpochDay==20001);
++        CHECK(t.minsPerDay30[21]==33&&t.minsPerDay30[15]==0);
++        CHECK(t.encode(data,320)&&data[4]==3&&data[5]==47&&data[6]==31&&data[46]=='S');
++        fixture[46]^=1;CHECK(!t.decode(fixture,sizeof(fixture)));
++    }
++    {
++        uint8_t fixture[320]{};
++        fixture[0]=82;
++        fixture[1]=68;
++        fixture[2]=83;
++        fixture[3]=84;
++        fixture[4]=3;
++        fixture[5]=47;
++        fixture[6]=31;
++        fixture[8]=12;
++        fixture[12]=148;
++        fixture[13]=38;
++        fixture[16]=128;
++        fixture[17]=13;
++        fixture[20]=33;
++        fixture[21]=78;
++        fixture[24]=7;
++        fixture[26]=34;
++        fixture[46]=83;
++        fixture[47]=116;
++        fixture[48]=97;
++        fixture[49]=114;
++        fixture[50]=32;
++        fixture[51]=99;
++        fixture[52]=104;
++        fixture[53]=97;
++        fixture[54]=114;
++        fixture[55]=116;
++        fixture[118]=45;
++        fixture[120]=33;
++        fixture[136]=33;
++        fixture[282]=45;
++        fixture[294]=33;
++        fixture[312]=33;
++        fixture[313]=78;
++        fixture[316]=125;
++        fixture[317]=252;
++        fixture[318]=193;
++        fixture[319]=93;
++        ReadingStats t;
++        CHECK(t.decode(fixture,sizeof(fixture))&&t.booksFinished==12&&t.totalMins==3456&&t.totalPages==9876);
++        CHECK(t.streakDays==7&&t.bestStreakDays==34&&t.lastKnownEpochDay==20001);
++        CHECK(t.minsPerDay30[21]==33&&t.minsPerDay30[15]==45);
++        CHECK(t.encode(data,320)&&data[4]==3&&data[5]==47&&data[6]==31&&data[46]=='S');
++        fixture[46]^=1;CHECK(!t.decode(fixture,sizeof(fixture)));
 +    }
 +    StudyEngine deck;CHECK(deck.review(4)&&deck.interval==1);
 +    CHECK(deck.review(4)&&deck.interval==6);CHECK(deck.review(5)&&deck.interval==15);
@@ -3019,7 +3263,7 @@ diff --git a/src/activities/reader/ReaderActivity.cpp b/src/activities/reader/Re
    requestUpdate();
  }
  
-@@ -137,6 +140,26 @@
+@@ -137,6 +140,30 @@
  void ReaderActivity::prepareForSleep() { flushReaderSession(); }
  
  void ReaderActivity::flushReaderSession() {
@@ -3034,11 +3278,15 @@ diff --git a/src/activities/reader/ReaderActivity.cpp b/src/activities/reader/Re
 +      uint32_t seconds=uint32_t(millis()-sessionStart)/1000;
 +      uint32_t minutes=(seconds+row.remainder)/60;
 +      row.remainder=(seconds+row.remainder)%60;
-+      row.last=uint32_t(time(nullptr));
-+      row.minutes+=minutes;row.pages+=taylorPages;
++      row.last=s.lastKnownEpochDay;row.name(getBookTitle());
++      row.minutes=inkcards::add32(row.minutes,minutes);row.pages=inkcards::add32(row.pages,taylorPages);
 +      row.percent=uint8_t(std::clamp(getProgressBasisPoints()/100,0,100));
 +      if(row.percent>=99)row.flag.finish(s.booksFinished);
-+      s.record(minutes);s.totalPages+=taylorPages;
++      s.record(minutes,taylorPages);
++      s.fields[5]=row.percent;
++      std::memset(s.fields+46,0,64);std::memcpy(s.fields+46,row.title,44);
++      inkcards::put32(s.fields+110,row.minutes);
++      inkcards::put32(s.fields+114,uint32_t(std::min<uint64_t>(UINT32_MAX,uint64_t(row.minutes)*60+row.remainder)));
 +      if(shelf.update(row,s)&&seconds>=120)taylor::lastSession={seconds/60,taylorPages,getBookTitle()};
 +    }
 +  }
@@ -3046,7 +3294,7 @@ diff --git a/src/activities/reader/ReaderActivity.cpp b/src/activities/reader/Re
    if (!readerSession.isEmitWorthy()) {
      readerSession.reset();
      return;
-@@ -295,7 +318,50 @@
+@@ -295,7 +322,50 @@
    return true;
  }
  
