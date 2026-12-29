@@ -1,3 +1,59 @@
+diff --git a/USER_MANUAL.md b/USER_MANUAL.md
+new file mode 100644
+--- /dev/null
++++ b/USER_MANUAL.md
+@@ -0,0 +1,51 @@
++# Taylor.v1.0
++## Start here
++
++Use the front Left and Right buttons to move and Select to open. Use the two side buttons to move up and down. Press Back to return. A hold takes about two thirds of a second.
++
++If the reader asks for the date and time, use Left and Right to choose a field. Change the number with the side buttons. Select advances to the next field. Choose Save clock at the end. To make corrections, hold Select on Home and choose Set date & time. The same control is available under Settings → General → Clock.
++
++Day starts at 06:00 and Night starts at 18:00, using the reader's local clock. A manual change lasts until the next change of period or restart. The circular lightning gauge shows charge. When Charge appears, plug in the reader. Below 10% new saves can be refused. Leave the current screen open and charge before retrying a save.
++
++## Home and reading
++
++The top card resumes the most recent book still in progress. Its ring shows minutes read today against your goal. Use the side buttons to move between rows. Left and Right step through the card and the six commands. Back returns to the card.
++
++Hold Select on Home for eight quick commands. Choose Theme toggle, New day, Stats 30D, Sleep mode, Sudoku, Quick capture, Set date & time or Daily goal. Daily goal cycles between 30, 45 and 60 minutes. New day advances your reading calendar by one day. Use it only when the clock has lost a day. It does not set the clock.
++
++Browse opens your book folders. Library shows Recent, Title, Author, Genre and Read. Use Left and Right to switch tabs and the side buttons to choose a book. Genre uses the enclosing folder. Hold Select for search, reverse order, index refresh and the read status command. Back clears a search before leaving. Moving a book back to Library keeps its file in the same folder.
++
++When reading an EPUB, hold Select for focus mode. Hold Left to save the current page's text, up to about 2,048 bytes. Press Back within four seconds to undo. Highlights appear in sync/highlights.md. Finish a session by leaving the reader or putting it to sleep so progress can be saved. The session card appears on Home after at least two minutes. Press Select to dismiss it.
++
++## InkCards
++
++Choose a deck or New deck. Add a question and then its answer. You can also place a .deck text file in the inkcards folder. Use one card per line. Separate the question, answer and optional hint with a tab. Choose Refresh decks after copying files.
++
++In Study, try to recall the answer before pressing Select. Right shows a hint. Hold Select to star a card. Press Select to reveal the answer, choose Again, Hard, Good or Easy and press Select again. Each choice shows the next interval. Hold Left to undo your latest rating.
++
++Reviews come before new cards. Deck settings changes the daily allowance of new cards. Weak cards includes starred cards and cards you have missed. Quiz offers answer choices. True / False presents a question and a possible answer. Timed exam gives you two minutes. Add at least two cards before trying these modes.
++
++## Games
++
++- Sudoku. Use Left and Right for columns and the side buttons for rows. Select an empty square, choose a digit and press Select. Choose Erase to clear an answer. Underlined digits are yours. Hold Right to switch pencil marks on or off. The dots in each cell follow the positions of 1 through 9. Hold Left for a hint or hold Select to undo. Back cancels digit selection, then saves and leaves the board.
++- 2048. Slide with Left, Right and the side buttons. Hold Select to start again.
++- Minesweeper. Press Select to reveal or hold Select to flag. Hold Right for a new board.
++- Chess puzzles. Move the cursor to the square where the white rook should land for mate in one. Press Select. Uppercase pieces are white.
++- High scores lists solved Sudoku puzzles, best merge score, most safe squares cleared and successful mates. Read shelf shows the past 30 reading days.
++
++## Timers, notes and tools
++
++- Pomodoro. Select starts or pauses a 25-minute focus period or five-minute break. Hold Select to reset. Keep this screen open.
++- Breathing pacer. Follow the expanding and shrinking circle. Select pauses or resumes.
++- Dice and coin. Use an arrow to switch, then Select to roll or toss.
++- Daily quote and Reference sheets. Use arrows to browse.
++- Sleep manager. Choose one of 12 drawings or Shuffle. Hold Select for a preview. Press any button to return, then Select to save.
++- Field notes. Select adds a dated note. Left and Right browse notes. The side buttons switch among All, Today and Due. Hold Select to enter a review date and time, or to clear an existing review. Due dates do not wake the reader.
++- Daily checklist. Select adds an item. Hold Select to mark it done or reopen it.
++- Pocket writer. Select opens the editor. Save with the keyboard's confirmation key. Use the arrows to browse pages.
++- Quick capture inbox. Select adds a timestamped line to notes/inbox_notes.txt.
++- Diagnostics and theme. Check the clock, card size, memory and charge. Select changes theme.
++
++## Card folders
++
++Keep your books in Books and your study files in inkcards. Notes, highlights and sleep pictures have separate notes, sync and screensavers folders. Leave the inkcards/state folder and backup files in place. Eject the card in Windows before leaving USB Drive mode.
 diff --git a/lib/games_core/Puzzles.h b/lib/games_core/Puzzles.h
 new file mode 100644
 --- /dev/null
@@ -186,7 +242,7 @@ diff --git a/lib/hal/TaylorPageCache.h b/lib/hal/TaylorPageCache.h
 new file mode 100644
 --- /dev/null
 +++ b/lib/hal/TaylorPageCache.h
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,129 @@
 +#pragma once
 +#include <algorithm>
 +#include <cstring>
@@ -271,6 +327,7 @@ new file mode 100644
 +    }
 +    return true;
 +  }
++  size_t fileSize()const{return size();}
 +  size_t size()const{return data?data->bytes:0;}
 +  bool seekSet(uint64_t n){
 +    if(!data||n>limit||(n>size()&&!grow(size_t(n))))return false;
@@ -1956,62 +2013,6 @@ new file mode 100644
 +  return v;
 +}
 +}
-diff --git a/src/taylor/USER_MANUAL.md.h b/src/taylor/USER_MANUAL.md.h
-new file mode 100644
---- /dev/null
-+++ b/src/taylor/USER_MANUAL.md.h
-@@ -0,0 +1,51 @@
-+# Taylor.v1.0
-+## Start here
-+
-+Use the front Left and Right buttons to move and Select to open. Use the two side buttons to move up and down. Press Back to return. A hold takes about two thirds of a second.
-+
-+If the reader asks for the date and time, use Left and Right to choose a field. Change the number with the side buttons. Select advances to the next field. Choose Save clock at the end. To make corrections, hold Select on Home and choose Set date & time. The same control is available under Settings → General → Clock.
-+
-+Day starts at 06:00 and Night starts at 18:00, using the reader's local clock. A manual change lasts until the next change of period or restart. The circular lightning gauge shows charge. When Charge appears, plug in the reader. Below 10% new saves can be refused. Leave the current screen open and charge before retrying a save.
-+
-+## Home and reading
-+
-+The top card resumes the most recent book still in progress. Its ring shows minutes read today against your goal. Use the side buttons to move between rows. Left and Right step through the card and the six commands. Back returns to the card.
-+
-+Hold Select on Home for eight quick commands. Choose Theme toggle, New day, Stats 30D, Sleep mode, Sudoku, Quick capture, Set date & time or Daily goal. Daily goal cycles between 30, 45 and 60 minutes. New day advances your reading calendar by one day. Use it only when the clock has lost a day. It does not set the clock.
-+
-+Browse opens your book folders. Library shows Recent, Title, Author, Genre and Read. Use Left and Right to switch tabs and the side buttons to choose a book. Genre uses the enclosing folder. Hold Select for search, reverse order, index refresh and the read status command. Back clears a search before leaving. Moving a book back to Library keeps its file in the same folder.
-+
-+When reading an EPUB, hold Select for focus mode. Hold Left to save the current page's text, up to about 2,048 bytes. Press Back within four seconds to undo. Highlights appear in sync/highlights.md. Finish a session by leaving the reader or putting it to sleep so progress can be saved. The session card appears on Home after at least two minutes. Press Select to dismiss it.
-+
-+## InkCards
-+
-+Choose a deck or New deck. Add a question and then its answer. You can also place a .deck text file in the inkcards folder. Use one card per line. Separate the question, answer and optional hint with a tab. Choose Refresh decks after copying files.
-+
-+In Study, try to recall the answer before pressing Select. Right shows a hint. Hold Select to star a card. Press Select to reveal the answer, choose Again, Hard, Good or Easy and press Select again. Each choice shows the next interval. Hold Left to undo your latest rating.
-+
-+Reviews come before new cards. Deck settings changes the daily allowance of new cards. Weak cards includes starred cards and cards you have missed. Quiz offers answer choices. True / False presents a question and a possible answer. Timed exam gives you two minutes. Add at least two cards before trying these modes.
-+
-+## Games
-+
-+- Sudoku. Use Left and Right for columns and the side buttons for rows. Select an empty square, choose a digit and press Select. Choose Erase to clear an answer. Underlined digits are yours. Hold Right to switch pencil marks on or off. The dots in each cell follow the positions of 1 through 9. Hold Left for a hint or hold Select to undo. Back cancels digit selection, then saves and leaves the board.
-+- 2048. Slide with Left, Right and the side buttons. Hold Select to start again.
-+- Minesweeper. Press Select to reveal or hold Select to flag. Hold Right for a new board.
-+- Chess puzzles. Move the cursor to the square where the white rook should land for mate in one. Press Select. Uppercase pieces are white.
-+- High scores lists solved Sudoku puzzles, best merge score, most safe squares cleared and successful mates. Read shelf shows the past 30 reading days.
-+
-+## Timers, notes and tools
-+
-+- Pomodoro. Select starts or pauses a 25-minute focus period or five-minute break. Hold Select to reset. Keep this screen open.
-+- Breathing pacer. Follow the expanding and shrinking circle. Select pauses or resumes.
-+- Dice and coin. Use an arrow to switch, then Select to roll or toss.
-+- Daily quote and Reference sheets. Use arrows to browse.
-+- Sleep manager. Choose one of 12 drawings or Shuffle. Hold Select for a preview. Press any button to return, then Select to save.
-+- Field notes. Select adds a dated note. Left and Right browse notes. The side buttons switch among All, Today and Due. Hold Select to enter a review date and time, or to clear an existing review. Due dates do not wake the reader.
-+- Daily checklist. Select adds an item. Hold Select to mark it done or reopen it.
-+- Pocket writer. Select opens the editor. Save with the keyboard's confirmation key. Use the arrows to browse pages.
-+- Quick capture inbox. Select adds a timestamped line to notes/inbox_notes.txt.
-+- Diagnostics and theme. Check the clock, card size, memory and charge. Select changes theme.
-+
-+## Card folders
-+
-+Keep your books in Books and your study files in inkcards. Notes, highlights and sleep pictures have separate notes, sync and screensavers folders. Leave the inkcards/state folder and backup files in place. Eject the card in Windows before leaving USB Drive mode.
 diff --git a/tests/screens.cpp b/tests/screens.cpp
 new file mode 100644
 --- /dev/null
@@ -2414,7 +2415,7 @@ diff --git a/tools/release.py b/tools/release.py
 new file mode 100644
 --- /dev/null
 +++ b/tools/release.py
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +"""Check the candidate diff against a clean checkout. Never publishes binaries."""
 +import argparse, hashlib, json, re, subprocess
 +from pathlib import Path
@@ -2429,6 +2430,7 @@ new file mode 100644
 +    ap.add_argument('--version',required=True)
 +    ap.add_argument('--patch',type=Path,default=Path('custom-x4c.patch'))
 +    ap.add_argument('--base',type=Path,default=Path('upstream'))
++    ap.add_argument('--index',action='store_true')
 +    ap.add_argument('--check',action='store_true')
 +    args=ap.parse_args()
 +    demand(args.version=='v1.0','version')
@@ -2437,7 +2439,7 @@ new file mode 100644
 +    demand(b'\0' not in data and b'\r' not in data and data.endswith(b'\n'),'NUL or non-LF patch')
 +    git=['git','-c','safe.directory='+args.base.resolve().as_posix(),'-c','core.autocrlf=false','-C',str(args.base)]
 +    demand(subprocess.check_output(git+['rev-parse','HEAD']).decode().strip()==PIN,'wrong base')
-+    subprocess.run(git+['apply','--check','--whitespace=error',str(patch)],check=True)
++    subprocess.run(git+['apply']+(['--cached'] if args.index else [])+['--check','--whitespace=error',str(patch)],check=True)
 +    files={}
 +    for part in data.decode().split('diff --git a/')[1:]:
 +        name=part.split(' b/',1)[0]
@@ -2548,7 +2550,16 @@ new file mode 100644
 diff --git a/lib/hal/HalStorage.h b/lib/hal/HalStorage.h
 --- a/lib/hal/HalStorage.h
 +++ b/lib/hal/HalStorage.h
-@@ -71,6 +71,7 @@
+@@ -21,6 +21,8 @@
+ 
+ class HalStorage {
+  public:
++  inline static bool (*allowWrite)()=nullptr;
++  static bool canWrite(){return !allowWrite || allowWrite();}
+   HalStorage();
+   bool begin();
+   // Stop the SD card for deep sleep: unmount, stop the SDMMC host, and release
+@@ -71,6 +73,7 @@
    bool removeDir(const char* path);
  
    static HalStorage& getInstance() { return instance; }
@@ -2556,7 +2567,7 @@ diff --git a/lib/hal/HalStorage.h b/lib/hal/HalStorage.h
  
    class StorageLock;  // private class, used internally
  
-@@ -117,6 +118,7 @@
+@@ -117,6 +120,7 @@
    bool isDirectory() const;
    void rewindDirectory();
    bool close();
@@ -2740,7 +2751,15 @@ diff --git a/src/main.cpp b/src/main.cpp
  
  #ifdef ENABLE_SERIAL_LOG
  #ifdef CROSSPOINT_WAIT_FOR_USB_SERIAL
-@@ -1312,6 +1314,27 @@
+@@ -729,6 +731,7 @@
+ 
+   gpio.begin();
+   powerManager.begin();
++  HalStorage::allowWrite=taylor::powered;
+ 
+   // Board TX-power ceiling. It can only be set once WiFi has started, so it is
+   // applied on every STA/AP start rather than at each place that brings WiFi up.
+@@ -1312,6 +1315,27 @@
      }
    }
  
@@ -3357,17 +3376,35 @@ diff --git a/lib/hal/HalStorage.cpp b/lib/hal/HalStorage.cpp
  
  void HalStorage::prepareForDeepSleep() {
    StorageLock lock;
-@@ -156,6 +161,9 @@
+@@ -149,13 +154,20 @@
+ }
  
- class HalFile::Impl {
-  public:
+ bool HalStorage::writeFile(const char* path, const String& content) {
+-  HAL_STORAGE_WRAPPED_CALL(writeFile, path, content);
+-}
+-
+-bool HalStorage::ensureDirectoryExists(const char* path) { HAL_STORAGE_WRAPPED_CALL(ensureDirectoryExists, path); }
+-
+-class HalFile::Impl {
+- public:
++  if(!canWrite())return false;
++  HAL_STORAGE_WRAPPED_CALL(writeFile, path, content);
++}
++
++bool HalStorage::ensureDirectoryExists(const char* path) {
++  if(!canWrite())return exists(path);
++  HAL_STORAGE_WRAPPED_CALL(ensureDirectoryExists,path);
++}
++
++class HalFile::Impl {
++ public:
 +  pagecache::Stream stream;
 +  bool inRam=false;
 +  Impl(const char* path,bool writable):stream{pagecache::lookup(path,writable),0,writable},inRam(true){}
    Impl(FsFile&& fsFile) : file(std::move(fsFile)) {}
    // SdFat is not thread-safe; FsFile::close() touches SD/SPI and must run
    // under StorageLock or it races SdSpiCard::m_spiActive across tasks and
-@@ -178,27 +186,41 @@
+@@ -178,27 +190,42 @@
  
  HalFile HalStorage::open(const char* path, const oflag_t oflag) {
    StorageLock lock;  // ensure thread safety for the duration of this function
@@ -3394,11 +3431,12 @@ diff --git a/lib/hal/HalStorage.cpp b/lib/hal/HalStorage.cpp
 -  FsFile fsFile;
 +  if(pagecache::transient(path))
 +    return HalFile(std::make_unique<HalFile::Impl>(path,(oflag&O_ACCMODE)!=O_RDONLY));
++  if((oflag&O_ACCMODE)!=O_RDONLY&&!canWrite())return HalFile();
 +  return HalFile(std::make_unique<HalFile::Impl>(SDCard.open(path, oflag)));
 +}
 +bool HalStorage::mkdir(const char* path,const bool parents){
 +  StorageLock lock;
-+  return pagecache::transient(path)||SDCard.mkdir(path,parents);
++  return pagecache::transient(path)||(canWrite()&&SDCard.mkdir(path,parents));
 +}
 +bool HalStorage::exists(const char* path){
 +  StorageLock lock;
@@ -3406,21 +3444,21 @@ diff --git a/lib/hal/HalStorage.cpp b/lib/hal/HalStorage.cpp
 +}
 +bool HalStorage::remove(const char* path){
 +  StorageLock lock;
-+  return pagecache::transient(path)?pagecache::erase(path):SDCard.remove(path);
++  return pagecache::transient(path)?pagecache::erase(path):(canWrite()&&SDCard.remove(path));
 +}
 +bool HalStorage::rename(const char* src,const char* dst){
 +  StorageLock lock;
 +  if(pagecache::transient(src)||pagecache::transient(dst))
 +    return pagecache::transient(src)&&pagecache::transient(dst)&&pagecache::move(src,dst);
-+  return SDCard.rename(src,dst);
++  return canWrite()&&SDCard.rename(src,dst);
 +}
 +bool HalStorage::replaceFile(const char* tmpPath,const char* path){
 +  StorageLock lock;
 +  if(pagecache::transient(tmpPath)||pagecache::transient(path))
 +    return pagecache::transient(tmpPath)&&pagecache::transient(path)&&pagecache::move(tmpPath,path);
-+  return SDCard.replaceFile(tmpPath,path);
++  return canWrite()&&SDCard.replaceFile(tmpPath,path);
 +}
-+bool HalStorage::rmdir(const char* path){HAL_STORAGE_WRAPPED_CALL(rmdir,path);}
++bool HalStorage::rmdir(const char* path){if(!canWrite())return false;HAL_STORAGE_WRAPPED_CALL(rmdir,path);}
 +bool HalStorage::openFileForRead(const char* moduleName,const char* path,HalFile& file){
 +  StorageLock lock;
 +  if(pagecache::transient(path)){
@@ -3430,17 +3468,30 @@ diff --git a/lib/hal/HalStorage.cpp b/lib/hal/HalStorage.cpp
    bool ok = SDCard.openFileForRead(moduleName, path, fsFile);
    file = HalFile(std::make_unique<HalFile::Impl>(std::move(fsFile)));
    return ok;
-@@ -210,6 +232,9 @@
+@@ -210,6 +237,10 @@
  
  bool HalStorage::openFileForWrite(const char* moduleName, const char* path, HalFile& file) {
    StorageLock lock;  // ensure thread safety for the duration of this function
 +  if(pagecache::transient(path)){
 +    file=HalFile(std::make_unique<HalFile::Impl>(path,true));return bool(file);
 +  }
++  if(!canWrite())return false;
    FsFile fsFile;
    bool ok = SDCard.openFileForWrite(moduleName, path, fsFile);
    file = HalFile(std::make_unique<HalFile::Impl>(std::move(fsFile)));
-@@ -233,11 +258,13 @@
+@@ -224,7 +255,10 @@
+   return openFileForWrite(moduleName, path.c_str(), file);
+ }
+ 
+-bool HalStorage::removeDir(const char* path) { HAL_STORAGE_WRAPPED_CALL(removeDir, path); }
++bool HalStorage::removeDir(const char* path){
++  if(!canWrite())return false;
++  HAL_STORAGE_WRAPPED_CALL(removeDir,path);
++}
+ 
+ // HalFile implementation
+ // Allow doing file operations while ensuring thread safety via HalStorage's mutex.
+@@ -233,11 +267,13 @@
  #define HAL_FILE_WRAPPED_CALL(method, ...) \
    HalStorage::StorageLock lock;            \
    assert(impl != nullptr);                 \
@@ -3459,7 +3510,7 @@ diff --git a/lib/hal/HalStorage.cpp b/lib/hal/HalStorage.cpp
  
  void HalFile::flush() { HAL_FILE_WRAPPED_CALL(flush, ); }
  size_t HalFile::getName(char* name, size_t len) { HAL_FILE_WRAPPED_CALL(getName, name, len); }
-@@ -271,5 +298,7 @@
+@@ -271,5 +307,7 @@
    assert(impl != nullptr);
    return HalFile(std::make_unique<Impl>(impl->file.openNextFile()));
  }

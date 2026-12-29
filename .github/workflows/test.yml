@@ -25,6 +25,8 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -Wshadow -Wsign-compare -Werror -fconstexpr-ops-limit=80000000 tests/taylor.cpp -o /tmp/taylor-test
           /tmp/taylor-test
           python3 tests/screens.py
+          python3 tools/release.py --version v1.0 --index --base . --patch ../custom-x4c.patch
+          python3 tools/release.py --version v1.0 --index --base . --patch ../custom-x4c.patch --check
           echo 'Native C++17 tests passed' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@v5
         with:
